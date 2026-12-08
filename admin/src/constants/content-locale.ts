@@ -70,3 +70,65 @@ export function contentLocaleShort(locale?: string | null): string {
   const code = String(locale ?? '').toLowerCase();
   return contentLocaleOptions.find(item => item.value === code)?.short ?? (code ? code.toUpperCase() : '-');
 }
+
+/**
+ * C 端 URL 语言码 -> 商品多语言字段（name_translations / seo_translations 等）的翻译 key。
+ *
+ * 与 C 端 `portal-web/app/pages/products/[slug].vue` 的 locale 映射保持同源：
+ * 站点路由用 `zh`，后端商品翻译键为 `zh-cn`，两侧必须一致，否则后台写入的译文前台读不到。
+ */
+const BACKEND_LOCALE_KEY: Record<string, string> = {
+  zh: 'zh-cn',
+  'zh-cn': 'zh-cn',
+  'zh-tw': 'zh-tw'
+};
+
+/** 站点语言码归一为后端翻译 key（未知语言原样返回小写码） */
+export function toBackendLocaleKey(locale?: string | null): string {
+  const code = String(locale ?? '')
+    .trim()
+    .toLowerCase();
+  if (!code) return 'en';
+  return BACKEND_LOCALE_KEY[code] ?? code;
+}
+
+/**
+ * 基准语言：站点默认语言的翻译 key。
+ *
+ * 商品主列（name / description / detail_blocks / seo_*）存的就是基准语言内容，
+ * 其余语言一律写 `*_translations[key]`；基准语言不可硬编码（历史实现硬编码 zh-cn，
+ * 导致主列实为英文时中文面板显示英文名并可能覆盖主列）。
+ */
+export function resolveBaseLocale(i18n?: SiteI18nConfig | null): string {
+  return toBackendLocaleKey(i18n?.defaultLocale || 'en');
+}
+
+/**
+ * 商品编辑页的语言选项：站点生效语言派生（value 为后端翻译 key，默认语言排首位）。
+ *
+ * includeAll=true 时追加其余已知语言，保留"提前补齐未上线语言译文"的编辑能力
+ * （站点关闭 de/fr 后仍可先写好译文，开启即生效）；调用方仍可按存量译文补全历史语言键。
+ */
+export function buildProductLocaleOptions(
+  i18n?: SiteI18nConfig | null,
+  options?: { includeAll?: boolean }
+): { label: string; value: string }[] {
+  const base = resolveBaseLocale(i18n);
+  const codes: string[] = [];
+  const push = (key: string) => {
+    if (key && !codes.includes(key)) codes.push(key);
+  };
+  push(base);
+  for (const locale of resolveActiveLocales(i18n)) {
+    push(toBackendLocaleKey(locale));
+  }
+  if (options?.includeAll) {
+    for (const item of contentLocaleOptions) {
+      push(toBackendLocaleKey(item.value));
+    }
+  }
+  return codes.map(key => ({
+    label: contentLocaleOptions.find(item => toBackendLocaleKey(item.value) === key)?.label ?? key.toUpperCase(),
+    value: key
+  }));
+}

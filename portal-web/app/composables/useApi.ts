@@ -12,6 +12,9 @@ export interface PaymentChannelInfo {
 
 export function useApi() {
   const API_BASE = useRuntimeConfig().public.apiBase;
+  // SSR 阶段 apiBase 是相对路径（/api/v1），原生 $fetch 在 Node 端无法解析；
+  // useRequestFetch 会把请求转投内部 Nitro 路由并透传 Cookie，保证服务端预取可用
+  const requestFetch = (import.meta.server ? useRequestFetch() : $fetch) as typeof $fetch;
 
   function getAuthHeaders(): Record<string, string> {
     const token = useAuthStore().token;
@@ -31,7 +34,7 @@ export function useApi() {
       ...(opts.headers || {}),
     };
     try {
-      return (await $fetch(url, { ...opts, headers })) as T;
+      return (await requestFetch(url, { ...opts, headers })) as T;
     } catch (err: any) {
       const status = err?.response?.status;
       // 会话失效（401/403）：清除 token 并回登录页，避免流程卡死

@@ -376,6 +376,7 @@ import { useApi } from '~/composables/useApi'
 import { useToast } from '~/composables/useToast'
 import ProductCard from '~/components/products/ProductCard.vue'
 import DetailBlocks from '~/components/products/DetailBlocks.vue'
+import { clampSeoDescription, clampSeoTitle } from '~/utils/seo'
 
 const localePath = useLocalePath()
 
@@ -389,6 +390,18 @@ const { toast } = useToast()
 const authStore = useAuthStore()
 
 const product = computed(() => productStore.currentProduct)
+
+// SSR 预取：商品详情在服务端加载，保证首屏 HTML 含商品名/标题/正文（SEO 与分享卡片）
+await useAsyncData(
+  () => `product-detail-${route.params.slug}`,
+  async () => {
+    if (!route.params.slug) return null
+    await productStore.loadProduct(String(route.params.slug))
+    return productStore.currentProduct
+  },
+  { watch: [() => route.params.slug] }
+)
+
 const activeImage = ref('')
 const quantity = ref(1)
 const adding = ref(false)
@@ -586,10 +599,16 @@ function nextLightbox() {
   lightboxIndex.value = (lightboxIndex.value + 1) % len
 }
 
-// SEO：seo_translations[locale] 优先，回退基准 seo_*；JSON-LD Product schema
+// SEO：seo_translations[locale] 优先，回退基准 seo_*；标题/描述按搜索结果建议长度收敛
 useSeoMeta({
-  title: () => (localizedSeo('title') as string | undefined) || product.value?.seo_title || displayName.value,
-  description: () => (localizedSeo('description') as string | undefined) || product.value?.seo_description || displayDescription.value,
+  title: () => {
+    const raw = (localizedSeo('title') as string | undefined) || product.value?.seo_title || displayName.value
+    return clampSeoTitle(raw) || raw
+  },
+  description: () => {
+    const raw = (localizedSeo('description') as string | undefined) || product.value?.seo_description || displayDescription.value
+    return clampSeoDescription(raw) || raw
+  },
   keywords: () => {
     const kws = (localizedSeo('keywords') as string[] | undefined) || product.value?.seo_keywords || undefined
     if (!kws) return undefined
@@ -702,9 +721,7 @@ watchEffect(() => {
 })
 
 onMounted(async () => {
-  if (route.params.slug) {
-    await productStore.loadProduct(route.params.slug as string)
-  }
+  // 商品详情已在 setup 阶段 SSR 预取（useAsyncData），这里只处理挂载后的事项
   // 数字 ID 老链接自动重定向到 slug URL（SEO / 链接统一）
   const rawSlug = route.params.slug as string
   if (rawSlug && /^\d+$/.test(rawSlug) && product.value?.slug && String(product.value.slug) !== rawSlug) {
