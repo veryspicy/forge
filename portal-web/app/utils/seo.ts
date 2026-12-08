@@ -2,7 +2,10 @@
 // 商品 seo_title 历史数据存在 70+ 字符的超长值，搜索结果页会被截断并降低可读性；
 // 这里只做展示层收敛（不动库内原文），按词边界裁剪到建议长度。
 
-/** Google 搜索结果标题建议上限（字符数） */
+/** 站点标题后缀（app.vue 的 titleTemplate 统一追加） */
+export const SEO_TITLE_SUFFIX = ' | Forge Shop'
+
+/** Google 搜索结果标题建议上限（字符数，含站点标题后缀） */
 export const SEO_TITLE_MAX = 60
 
 /** 描述建议上限（字符数） */
@@ -22,9 +25,9 @@ export function clampSeoText(text: string | undefined | null, max: number): stri
   return base.replace(/[\s,;:.\-|·、，。；：]+$/, '')
 }
 
-/** 商品标题收敛：空值回退到商品名 */
+/** 商品标题收敛：空值回退到商品名；主标题需为站点后缀留出预算，保证整条 title ≤ SEO_TITLE_MAX */
 export function clampSeoTitle(title: string | undefined | null): string {
-  return clampSeoText(title, SEO_TITLE_MAX)
+  return clampSeoText(title, SEO_TITLE_MAX - SEO_TITLE_SUFFIX.length)
 }
 
 /** 商品描述收敛 */

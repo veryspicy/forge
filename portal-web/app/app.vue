@@ -22,6 +22,7 @@
 import { useToast } from './composables/useToast'
 import { useSiteProfile } from './composables/useSiteProfile'
 import { useDirection } from './composables/useDirection'
+import { SEO_TITLE_SUFFIX } from './utils/seo'
 const { toasts } = useToast()
 const { profile } = useSiteProfile()
 
@@ -38,7 +39,7 @@ const faviconLink = computed(() => {
 })
 
 useHead({
-  titleTemplate: "%s | Forge Shop",
+  titleTemplate: `%s${SEO_TITLE_SUFFIX}`,
   meta: [
     { name: "description", content: "AI-Powered Pet Supplies Store" },
   ],
