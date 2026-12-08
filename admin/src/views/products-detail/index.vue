@@ -30,6 +30,8 @@ import { VueDraggable } from 'vue-draggable-plus';
 import ProductDetailBlocks from './ProductDetailBlocks.vue';
 import DetailBlockCanvas from './DetailBlockCanvas.vue';
 import ResourcePickerModal, { type ResourceItem } from '@/components/ResourcePickerModal.vue';
+import { buildProductLocaleOptions, resolveBaseLocale } from '@/constants/content-locale';
+import { useDiyStore } from '@/store/modules/diy';
 
 const route = useRoute();
 const { t } = useI18n();
@@ -210,6 +212,11 @@ function addSpecRow() {
 function removeSpecRow(idx: number) {
   variantForm.value.specRows.splice(idx, 1);
 }
+const diyStore = useDiyStore();
+
+/** 基准语言（主列 name / description / detail_blocks / seo_* 所用语言）：站点默认语言，缺省 en */
+const baseLocale = computed(() => resolveBaseLocale(diyStore.siteConfig.i18n));
+
 function attrsToSpecRows(
   attrs: Record<string, any> | null | undefined,
   translations?: Record<string, Record<string, string>> | null,
@@ -220,7 +227,7 @@ function attrsToSpecRows(
   const rows: { key: string; value: string }[] = [];
   for (const [k, v] of Object.entries(base)) {
     // 基准语言读主列；其他语言读该语言翻译（未翻译回退基准值，作为 placeholder 参考）
-    const value = lang && lang !== 'zh-cn' ? (langMap[k] ?? '') : v;
+    const value = lang && lang !== baseLocale.value ? (langMap[k] ?? '') : v;
     rows.push({ key: String(k), value: value == null ? '' : String(value) });
   }
   return rows;
@@ -272,27 +279,6 @@ async function loadSeoScore() {
   }
 }
 
-async function saveSeo() {
-  seoSaving.value = true;
-  try {
-    const keywords = seoForm.value.keywords
-      .split(',')
-      .map((k: string) => k.trim())
-      .filter(Boolean);
-    await patch(`/api/admin/v1/products/${route.params.id}`, {
-      seo_title: seoForm.value.title,
-      seo_description: seoForm.value.description,
-      seo_keywords: keywords
-    });
-    error.value = '';
-    loadSeoScore();
-  } catch (e: any) {
-    error.value = e.response?.data?.detail || 'SEO 保存失败';
-  } finally {
-    seoSaving.value = false;
-  }
-}
-
 const form = ref({
   sku: '',
   name: '',
@@ -315,13 +301,14 @@ const form = ref({
   description_translations: {} as Record<string, string>,
   /** 结构化详情块（字段受后端 DETAIL_BLOCK_FIELDS 白名单约束） */
   detail_blocks: [] as Record<string, any>[],
-  /** 详情块多语言：{locale: [blocks]}，detail_blocks 为基准语言（zh-cn） */
+  /** 详情块多语言：{locale: [blocks]}，detail_blocks 为基准语言内容 */
   detail_blocks_translations: {} as Record<string, Record<string, any>[]>,
   /** SEO 多语言：{locale: {title, description, keywords[]}}，seo_* 为基准语言 */
   seo_translations: {} as Record<string, { title?: string; description?: string; keywords?: string[] }>
 });
 
-const langOptions = [
+/** 静态兜底语言选项：站点配置未加载完成时使用，正常情况由下方 langOptions 派生 */
+const langOptionsFallback = [
   { label: 'English (en)', value: 'en' },
   { label: 'العربية (ar)', value: 'ar' },
   { label: '简体中文 (zh-cn)', value: 'zh-cn' },
@@ -330,13 +317,90 @@ const langOptions = [
   { label: 'Deutsch (de)', value: 'de' }
 ];
 
-/** 全局编辑语言：顶部语言标签切换；zh-cn 为基准语言（走主列），其余语言写 *_translations[lang] */
-const currentLang = ref('zh-cn');
+/**
+ * 全局编辑语言：顶部语言标签切换。
+ *
+ * 选项由站点生效语言派生（zh -> zh-cn，与 C 端翻译 key 同源），基准语言排首位并走主列，
+ * 其余语言写 *_translations[lang]；已知语言全集与存量译文键保持可见，避免译文被隐藏。
+ */
+const langOptions = computed(() => {
+  const options = buildProductLocaleOptions(diyStore.siteConfig.i18n, { includeAll: true });
+  const existing = new Set<string>([
+    ...Object.keys(form.value.name_translations || {}),
+    ...Object.keys(form.value.description_translations || {}),
+    ...Object.keys(form.value.seo_translations || {}),
+    ...Object.keys(form.value.detail_blocks_translations || {})
+  ]);
+  for (const key of existing) {
+    if (key && !options.some(opt => opt.value === key)) {
+      options.push({ label: key.toUpperCase(), value: key });
+    }
+  }
+  return options.length ? options : langOptionsFallback;
+});
+
+/** 当前编辑语言（后端翻译 key）；初始跟随基准语言，用户手动切换后不再被覆盖 */
+const currentLang = ref('');
+watch(
+  baseLocale,
+  (value, oldValue) => {
+    if (!currentLang.value || currentLang.value === oldValue) currentLang.value = value;
+  },
+  { immediate: true }
+);
+
+/**
+ * 保存 SEO：基准语言写主列（可重新评分），非基准语言只写 seo_translations[lang]。
+ *
+ * 非基准语言整对象提交 seo_translations，避免后端部分字段更新时丢失其他语言译文；
+ * 三者皆空时移除该语言条目，前台按基准语言回退。
+ */
+async function saveSeo() {
+  if (!isEdit.value) return;
+  seoSaving.value = true;
+  try {
+    const keywords = seoForm.value.keywords
+      .split(',')
+      .map((k: string) => k.trim())
+      .filter(Boolean);
+    if (currentLang.value === baseLocale.value) {
+      await patch(`/api/admin/v1/products/${route.params.id}`, {
+        seo_title: seoForm.value.title,
+        seo_description: seoForm.value.description,
+        seo_keywords: keywords
+      });
+      loadSeoScore();
+    } else {
+      const lang = currentLang.value;
+      let translations = { ...form.value.seo_translations };
+      const current = translations[lang] || {};
+      const next = {
+        ...current,
+        title: (current.title || '').trim(),
+        description: (current.description || '').trim(),
+        keywords: (current.keywords || []).filter(Boolean)
+      };
+      if (!next.title && !next.description && !next.keywords.length) {
+        const rest = Object.entries(translations).filter(([key]) => key !== lang);
+        translations = Object.fromEntries(rest) as typeof translations;
+      } else {
+        translations[lang] = next;
+      }
+      await patch(`/api/admin/v1/products/${route.params.id}`, { seo_translations: translations });
+      form.value.seo_translations = translations;
+    }
+    error.value = '';
+  } catch (e: any) {
+    error.value = e.response?.data?.detail || 'SEO 保存失败';
+  } finally {
+    seoSaving.value = false;
+  }
+}
 
 /** 变体属性按当前语言展开为键值对（基准语言走 attributes，其他语言走 translations 回退基准） */
 function variantAttrs(v: any): { key: string; value: string }[] {
   const base = v.attributes || {};
-  if (currentLang.value === 'zh-cn') {
+  if (currentLang.value === baseLocale.value) {
     return Object.entries(base).map(([k, val]) => ({ key: k, value: String(val ?? '') }));
   }
   const map = (v.attributes_translations || {})[currentLang.value] || {};
@@ -351,7 +415,7 @@ function langStatus(lang: string): boolean {
     seo?.title ||
     seo?.description ||
     seo?.keywords?.length ||
-    (lang !== 'zh-cn' && !!form.value.detail_blocks_translations?.[lang]?.length)
+    (lang !== baseLocale.value && !!form.value.detail_blocks_translations?.[lang]?.length)
   );
 }
 
@@ -359,12 +423,12 @@ function switchLang(lang: string) {
   currentLang.value = lang;
 }
 
-/** 名称按当前编辑语言路由：zh-cn 走基准主列，其余语言写 name_translations[lang] */
+/** 名称按当前编辑语言路由：基准语言走主列，其余语言写 name_translations[lang] */
 const displayName = computed({
   get: () =>
-    currentLang.value === 'zh-cn' ? form.value.name : form.value.name_translations?.[currentLang.value] || '',
+    currentLang.value === baseLocale.value ? form.value.name : form.value.name_translations?.[currentLang.value] || '',
   set: (v: string) => {
-    if (currentLang.value === 'zh-cn') {
+    if (currentLang.value === baseLocale.value) {
       form.value.name = v;
     } else {
       form.value.name_translations = { ...form.value.name_translations, [currentLang.value]: v };
@@ -372,14 +436,14 @@ const displayName = computed({
   }
 });
 
-/** 描述按当前编辑语言路由：zh-cn 走基准主列，其余语言写 description_translations[lang] */
+/** 描述按当前编辑语言路由：基准语言走主列，其余语言写 description_translations[lang] */
 const displayDesc = computed({
   get: () =>
-    currentLang.value === 'zh-cn'
+    currentLang.value === baseLocale.value
       ? form.value.description
       : form.value.description_translations?.[currentLang.value] || '',
   set: (v: string) => {
-    if (currentLang.value === 'zh-cn') {
+    if (currentLang.value === baseLocale.value) {
       form.value.description = v;
     } else {
       form.value.description_translations = { ...form.value.description_translations, [currentLang.value]: v };
@@ -387,12 +451,25 @@ const displayDesc = computed({
   }
 });
 
-/** SEO 标题按当前编辑语言路由：zh-cn 走 seoForm（基准主列），其余语言写 seo_translations[lang] */
+/**
+ * 非基准语言的 SEO 兜底值：该语种商品名/描述 → 基准 seo_*，与 C 端回退口径一致。
+ * 避免 seo_translations[lang] 为空时切换语言看到空白框、误以为要重填或保存成空。
+ */
+const seoTitleFallback = computed(
+  () => form.value.name_translations?.[currentLang.value] || seoForm.value.title || ''
+);
+const seoDescFallback = computed(
+  () => form.value.description_translations?.[currentLang.value] || seoForm.value.description || ''
+);
+
+/** SEO 标题按当前编辑语言路由：基准语言走 seoForm（主列），其余语言写 seo_translations[lang] */
 const displaySeoTitle = computed({
   get: () =>
-    currentLang.value === 'zh-cn' ? seoForm.value.title : form.value.seo_translations?.[currentLang.value]?.title || '',
+    currentLang.value === baseLocale.value
+      ? seoForm.value.title
+      : form.value.seo_translations?.[currentLang.value]?.title || seoTitleFallback.value,
   set: (v: string) => {
-    if (currentLang.value === 'zh-cn') {
+    if (currentLang.value === baseLocale.value) {
       seoForm.value.title = v;
     } else {
       const cur = { ...form.value.seo_translations?.[currentLang.value] };
@@ -402,14 +479,14 @@ const displaySeoTitle = computed({
   }
 });
 
-/** SEO 描述按当前编辑语言路由：zh-cn 走 seoForm，其余语言写 seo_translations[lang] */
+/** SEO 描述按当前编辑语言路由：基准语言走 seoForm，其余语言写 seo_translations[lang] */
 const displaySeoDesc = computed({
   get: () =>
-    currentLang.value === 'zh-cn'
+    currentLang.value === baseLocale.value
       ? seoForm.value.description
-      : form.value.seo_translations?.[currentLang.value]?.description || '',
+      : form.value.seo_translations?.[currentLang.value]?.description || seoDescFallback.value,
   set: (v: string) => {
-    if (currentLang.value === 'zh-cn') {
+    if (currentLang.value === baseLocale.value) {
       seoForm.value.description = v;
     } else {
       const cur = { ...form.value.seo_translations?.[currentLang.value] };
@@ -419,18 +496,21 @@ const displaySeoDesc = computed({
   }
 });
 
-/** SEO 关键词按当前编辑语言路由：zh-cn 走 seoForm，其余语言写 seo_translations[lang] */
+/** SEO 关键词按当前编辑语言路由：基准语言走 seoForm，其余语言写 seo_translations[lang] */
 const displaySeoKeywords = computed({
-  get: () =>
-    currentLang.value === 'zh-cn'
-      ? seoForm.value.keywords
-      : (form.value.seo_translations?.[currentLang.value]?.keywords || []).join(', '),
+  get: () => {
+    if (currentLang.value === baseLocale.value) return seoForm.value.keywords;
+    const own = form.value.seo_translations?.[currentLang.value]?.keywords;
+    // 未填本语种关键词时沿用基准关键词，避免空框导致「看着像没配」
+    if (own?.length) return own.join(', ');
+    return seoForm.value.keywords || '';
+  },
   set: (v: string) => {
     const keywords = v
       .split(',')
       .map((k: string) => k.trim())
       .filter(Boolean);
-    if (currentLang.value === 'zh-cn') {
+    if (currentLang.value === baseLocale.value) {
       seoForm.value.keywords = v;
     } else {
       const cur = { ...form.value.seo_translations?.[currentLang.value] };
@@ -440,14 +520,14 @@ const displaySeoKeywords = computed({
   }
 });
 
-/** 变体名称按当前编辑语言路由：zh-cn 走 name 主列，其余语言写 name_translations[lang] */
+/** 变体名称按当前编辑语言路由：基准语言走 name 主列，其余语言写 name_translations[lang] */
 const variantDisplayName = computed({
   get: () =>
-    currentLang.value === 'zh-cn'
+    currentLang.value === baseLocale.value
       ? variantForm.value.name
       : variantForm.value.name_translations?.[currentLang.value] || '',
   set: (v: string) => {
-    if (currentLang.value === 'zh-cn') {
+    if (currentLang.value === baseLocale.value) {
       variantForm.value.name = v;
     } else {
       variantForm.value.name_translations = { ...variantForm.value.name_translations, [currentLang.value]: v };
@@ -457,17 +537,17 @@ const variantDisplayName = computed({
 
 /** 变体表格展示：当前语言名，缺失回退基准名 */
 function variantDisplayNameOf(v: any): string {
-  return currentLang.value === 'zh-cn' ? v.name || '' : v.name_translations?.[currentLang.value] || v.name || '';
+  return currentLang.value === baseLocale.value ? v.name || '' : v.name_translations?.[currentLang.value] || v.name || '';
 }
 
-/** 当前语言下可见的详情块：zh-cn 走基准块，其余语言走该语言的整组翻译块（缺失回退空数组，编辑即写入） */
+/** 当前语言下可见的详情块：基准语言走基准块，其余语言走该语言的整组翻译块（缺失回退空数组，编辑即写入） */
 const activeBlocks = computed<Record<string, any>[]>({
   get: () =>
-    currentLang.value === 'zh-cn'
+    currentLang.value === baseLocale.value
       ? form.value.detail_blocks || []
       : form.value.detail_blocks_translations?.[currentLang.value] || [],
   set: v => {
-    if (currentLang.value === 'zh-cn') {
+    if (currentLang.value === baseLocale.value) {
       form.value.detail_blocks = v;
     } else {
       form.value.detail_blocks_translations[currentLang.value] = v;
@@ -537,6 +617,8 @@ function updateTags() {
 }
 
 onMounted(async () => {
+  // 站点语言配置（生效语言 / 默认语言）决定语言标签与基准语言，先拉取再初始化表单
+  await diyStore.fetchSiteConfig();
   loadAuditSwitch();
   loadCatalogOptions();
   loadSuppliers();
@@ -685,19 +767,19 @@ function setMainImage(idx: number) {
   if (isEdit.value) onImagesDrop();
 }
 
-/** 当前语言下图片 alt 展示值：zh-cn 读基准 alt，其余语种读 alt_translations */
+/** 当前语言下图片 alt 展示值：基准语言读基准 alt，其余语种读 alt_translations */
 function imageAlt(img: any) {
-  if (currentLang.value !== 'zh-cn') {
+  if (currentLang.value !== baseLocale.value) {
     return img.alt_translations?.[currentLang.value] || '';
   }
   return img.alt || '';
 }
 
-/** 按当前语言写入图片 alt：zh-cn 写基准 alt，其余语种写 alt_translations[lang] */
+/** 按当前语言写入图片 alt：基准语言写基准 alt，其余语种写 alt_translations[lang] */
 function setImageAlt(idx: number, value: string) {
   const img = images.value[idx];
   if (!img) return;
-  if (currentLang.value === 'zh-cn') {
+  if (currentLang.value === baseLocale.value) {
     img.alt = value;
   } else {
     if (!img.alt_translations) img.alt_translations = {};
@@ -902,7 +984,7 @@ async function saveVariant() {
     status: variantForm.value.status,
     is_default: variantForm.value.is_default
   };
-  if (currentLang.value === 'zh-cn') {
+  if (currentLang.value === baseLocale.value) {
     // 基准语言：写 attributes 主列，各语言翻译仅保留与最新基准键匹配的项（键变更时清理悬空翻译）
     payload.attributes = attributes;
     const merged: Record<string, Record<string, string>> = {};
@@ -983,7 +1065,7 @@ async function reloadVariants() {
 
     <div v-if="error" class="bg-red-50 text-red-600 p-3 rounded text-sm">{{ error }}</div>
 
-    <!-- 全局编辑语言：所有多语言字段按当前语言联动；zh-cn 为基准语言，其余语言写入对应 translations -->
+    <!-- 全局编辑语言：所有多语言字段按当前语言联动；基准语言取站点默认语言，其余语言写入对应 translations -->
     <NCard size="small" class="md:col-span-2">
       <div class="flex flex-wrap items-center gap-3">
         <span class="text-sm font-medium">编辑语言</span>
@@ -1006,7 +1088,7 @@ async function reloadVariants() {
           </button>
         </div>
         <span class="text-xs text-gray-400">
-          当前编辑语言由上方标签标明；● 绿=已填写，黄=未翻译（C 端自动回退基准语言 zh-cn）
+          当前编辑语言由上方标签标明；● 绿=已填写，黄=未翻译（C 端自动回退基准语言 {{ baseLocale }}）
         </span>
       </div>
     </NCard>
@@ -1025,7 +1107,7 @@ async function reloadVariants() {
               <NInput
                 v-model:value="displayName"
                 :disabled="readonly"
-                :placeholder="currentLang !== 'zh-cn' ? `基准：${form.name || '（空）'}` : ''"
+                :placeholder="currentLang !== baseLocale ? `未翻译，前台回退基准：${form.name || '（空）'}` : ''"
               />
             </NFormItem>
           </NGi>
@@ -1104,7 +1186,7 @@ async function reloadVariants() {
                 type="textarea"
                 :rows="3"
                 :disabled="readonly"
-                :placeholder="currentLang !== 'zh-cn' ? `基准：${form.description || '（空）'}` : ''"
+                :placeholder="currentLang !== baseLocale ? `未翻译，前台回退基准：${form.description || '（空）'}` : ''"
               />
             </NFormItem>
           </NGi>
@@ -1285,7 +1367,7 @@ async function reloadVariants() {
         @confirm="onPickerConfirm"
       />
 
-      <!-- Structured detail blocks（当前编辑语言下编辑；zh-cn 为基准块，其他语言写入 detail_blocks_translations） -->
+      <!-- Structured detail blocks（当前编辑语言下编辑；基准语言为基准块，其他语言写入 detail_blocks_translations） -->
       <NCard title="商品详情块（结构化）" size="small" class="md:col-span-2">
         <template v-if="readonly">
           <div v-if="!activeBlocks.length" class="text-xs opacity-60">无详情块</div>
@@ -1299,7 +1381,7 @@ async function reloadVariants() {
         </template>
         <template v-else>
           <ProductDetailBlocks v-model:value="activeBlocks" @resources="(ids: string[]) => (detailResourceIds = ids)" />
-          <div v-if="currentLang !== 'zh-cn'" class="mt-2 text-xs opacity-60">
+          <div v-if="currentLang !== baseLocale" class="mt-2 text-xs opacity-60">
             当前编辑语言块（C 端按语言整组回退基准语言）
           </div>
         </template>
@@ -1369,24 +1451,24 @@ async function reloadVariants() {
           <NFormItem label="名称" required>
             <NInput
               v-model:value="variantDisplayName"
-              :placeholder="currentLang !== 'zh-cn' ? `基准：${variantForm.name || '（空）'}` : '该语言下的展示名'"
+              :placeholder="currentLang !== baseLocale ? `未翻译，前台回退基准：${variantForm.name || '（空）'}` : '该语言下的展示名'"
             />
           </NFormItem>
           <NFormItem label="选项 Options（用于自动生成 SKU 短码）">
             <div class="w-full flex flex-col gap-1">
               <div v-if="variantForm.specRows.length" class="flex flex-col gap-1">
                 <div v-for="(row, idx) in variantForm.specRows" :key="idx" class="flex items-center gap-2">
-                  <NInput v-model:value="row.key" placeholder="选项名，如 Color" :disabled="currentLang !== 'zh-cn'" />
+                  <NInput v-model:value="row.key" placeholder="选项名，如 Color" :disabled="currentLang !== baseLocale" />
                   <NInput
                     v-model:value="row.value"
                     :placeholder="
-                      currentLang !== 'zh-cn'
-                        ? `基准：${variantForm.baseAttributes[row.key] ?? '（空）'}`
+                      currentLang !== baseLocale
+                        ? `未翻译，前台回退基准：${variantForm.baseAttributes[row.key] ?? '（空）'}`
                         : '选项值，如 Black'
                     "
                   />
                   <NButton
-                    v-if="currentLang === 'zh-cn'"
+                    v-if="currentLang === baseLocale"
                     size="tiny"
                     quaternary
                     type="error"
@@ -1399,7 +1481,7 @@ async function reloadVariants() {
               </div>
               <div v-else class="text-xs text-gray-400">未填写选项时 SKU 仅基于货号生成</div>
               <NButton
-                v-if="currentLang === 'zh-cn'"
+                v-if="currentLang === baseLocale"
                 size="tiny"
                 type="primary"
                 quaternary
@@ -1446,15 +1528,18 @@ async function reloadVariants() {
         </template>
       </NModal>
 
-      <!-- SEO（按当前编辑语言联动：zh-cn 走基准主列并支持评分，其余语言写 seo_translations[lang]） -->
+      <!-- SEO（按当前编辑语言联动：基准语言走主列并支持评分，其余语言写 seo_translations[lang]） -->
       <NCard title="SEO" size="small" class="md:col-span-2">
+        <div class="text-xs text-neutral-500 mb-3">
+          基准语言（{{ baseLocale }}）写入商品主字段；其他语种未单独填写时自动回退到该语种商品名/描述与基准 SEO，前台按同样规则回退。
+        </div>
         <div class="grid grid-cols-1 gap-3 mb-4">
           <div>
             <div class="text-sm font-medium mb-1">SEO 标题</div>
             <NInput
               v-model:value="displaySeoTitle"
-              placeholder="建议 30-60 字符"
-              maxlength="200"
+              placeholder="建议 30-60 字符，超过 60 会被搜索结果截断"
+              maxlength="70"
               show-count
               clearable
               :disabled="readonly"
@@ -1482,18 +1567,18 @@ async function reloadVariants() {
             />
           </div>
           <div class="flex gap-2 items-center">
-            <template v-if="currentLang === 'zh-cn' && isEdit && !readonly">
+            <template v-if="isEdit && !readonly">
               <NButton size="small" type="primary" :loading="seoSaving" @click="saveSeo">保存 SEO</NButton>
-              <NButton size="small" :loading="seoLoading" @click="loadSeoScore">重新评分</NButton>
+              <NButton v-if="currentLang === baseLocale" size="small" :loading="seoLoading" @click="loadSeoScore">
+                重新评分
+              </NButton>
+              <span v-else class="text-xs opacity-60">留空则 C 端回退基准语言 {{ baseLocale }}</span>
             </template>
-            <span v-else-if="currentLang !== 'zh-cn'" class="text-xs opacity-60">
-              当前语言 SEO 随主表单「保存」一并提交；留空则 C 端回退基准语言
-            </span>
             <span v-else class="text-xs opacity-60">保存商品时随主表单提交</span>
           </div>
         </div>
 
-        <template v-if="isEdit && currentLang === 'zh-cn' && seoScore">
+        <template v-if="isEdit && currentLang === baseLocale && seoScore">
           <div class="flex items-center justify-between mb-4">
             <div class="flex items-center gap-3">
               <span class="text-4xl font-bold" :class="gradeColor">{{ seoScore.total_score }}</span>
@@ -1526,7 +1611,7 @@ async function reloadVariants() {
           <NEmpty v-else description="SEO 状态优秀，无需优化" size="small" class="py-4" />
         </template>
         <NEmpty
-          v-else-if="isEdit && currentLang === 'zh-cn'"
+          v-else-if="isEdit && currentLang === baseLocale"
           description="点击「重新评分」获取数据"
           size="small"
           class="py-6"
