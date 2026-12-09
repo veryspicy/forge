@@ -11,7 +11,19 @@ from sqlalchemy.orm import selectinload
 from forge.infrastructure.persistence.models import ORMAdminUser
 from forge.main.config import settings
 
-engine = create_async_engine(settings.database_url, echo=settings.debug)
+# 连接池配置：PostgreSQL 在 WSL/rootless Podman 下发生 crash recovery 时会断开服务端连接，
+# 若无探测机制，池内已失效连接会被直接复用，asyncpg 抛 InterfaceError 并被兜底成 HTTP 500。
+# pool_pre_ping 在取出连接前探活，失效则丢弃重建；pool_recycle 定期回收，pool_use_lifo 减少空闲连接老化。
+engine = create_async_engine(
+    settings.database_url,
+    echo=settings.debug,
+    pool_pre_ping=True,
+    pool_recycle=300,
+    pool_size=10,
+    max_overflow=20,
+    pool_timeout=10,
+    pool_use_lifo=True,
+)
 async_session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 security_scheme = HTTPBearer(auto_error=False)
