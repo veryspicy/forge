@@ -1,0 +1,102 @@
+# Changelog
+
+本项目的所有重要变更记录于此文件。
+
+格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+
+## [Unreleased]
+
+### 新增
+
+**商品与媒体资源**
+- 商品图片统一收敛为 `resource_id` 引用，上传收敛为单一入口，支持外链 URL 登记与更新
+- 商品图片编辑器新增旋转与标注能力；拖拽调序后主图标识跟随新的第一位
+- 富文本块渲染预览、段落对齐与底部操作栏；媒体资源三入口统一管理
+- 详情富文本与详情块图片固定限宽比例（1080px 上限），不随窗口放大
+- 上传图片视觉无损压缩为 WebP
+
+**图片防盗与取证（P0–P4）**
+- 网关层热链保护（P0）
+- 上传链路角标水印（P1）
+- 资源 pHash 指纹（P2）
+- 受保护图片路径签名 URL（P3）
+- 隐写取证与后台核验入口（P4）
+
+**支付与站点配置**
+- 接入 Stripe 托管收银台，打通 C 端多渠道支付选择
+- 多渠道路由网关与 PayPal 适配器（沙箱环境变量接入）
+- 支付渠道与税费配置后台化，菜单由 System 迁入 Site
+- 站点设置收敛为 3 组 11 项，新增店铺信息、信任标识、商品审核、订单面板与 C 端 favicon 配置
+- 店铺级配置迁移至站点设置：信任标识、商品审核、订单设置接入站点配置读取
+- 法务主体信息收编为站点配置项，管辖地支持按语言覆盖并驱动 CMS 占位符渲染
+
+**多语言与 CMS**
+- 站点多语言总闸与生效语言派生联动 admin / portal
+- 打通 ar / de / fr 多语言全链路，RTL 物理方向与滑入动画完整适配
+- CMS 内容管理：后台页面与路由、后端 CRUD API 与 `0050` migration、C 端 SSR 渲染与分类 slug 联动
+- content i18n en/zh 拆分与 admin locale 支持
+- 富文本排版可配置与内容模板化
+
+**AI 能力**
+- AI 客服多供应商路由与额度治理
+- 空回复视为失败并续切供应商；系统提示词禁止编造时效与赔付
+- ai-config 接入用量趋势与转人工工单面板
+- 历史会话侧栏（窄屏抽屉式）与聊天记录跨登录持久化
+
+**C 端体验**
+- Liquid Glass 设计系统：暗色模式、自托管字体、SVG 分类图标、金色强调扩展至全站
+- 滚动揭示、页面转场与微交互
+- 商品 slug 化 URL，数字 id 自动跳转 slug
+- 购物车抽屉接入头部导航，订单号使用等宽字体
+- 购物区购物信息与信任标识配置化，商品介绍去重并下沉详情块
+
+### 修复
+
+**后端与基础设施**
+- PostgreSQL 优雅停机与连接池释放，消除 crash recovery 与 broken pipe
+- 连接池启用探活与回收，避免 PostgreSQL 恢复后复用失效连接
+- RocketMQ 容器停止时转发 SIGTERM，避免 SIGKILL（`137` 退出）
+- 依赖安全：msgpack 升级至 1.2.4 修复 CVE-2026-114613；前后端漏洞依赖升级以通过 audit 门禁
+- 静态文件挂载前注册缺失 MIME 类型；MinIO 镜像 pin 至 ghcr 并修正 DNS alias、entrypoint 绕过 s6
+- 新增 `dev-down` 优雅停机脚本；容器启动前 preflight 校验与统一启动入口
+
+**Admin**
+- 并发 401 未授权提示去重
+- 菜单排序拖拽列表不渲染、内容管理菜单上移后 elegant-router 重生成丢失 `content-list` 声明
+- cropperjs v2 自定义元素注册，修复裁剪弹窗黑屏
+- 商品详情编辑页开始编辑无响应；商品图片主图标识改用主题色变量
+- 商品语言基准按站点配置派生，修复详情页 SSR 与 SEO
+- 客服用量趋势按区间补齐缺失日期，避免折线断裂
+- 站点配置保存时 category nameKey 规范化与乱码清洗
+
+**C 端（portal-web）**
+- `pets` 与子路由冲突导致详情页/新建页不渲染
+- SSR 因 `v-reveal` 报 500，头部滚动玻璃态绑定失效
+- 商品标题为站点后缀预留长度，整条 title 不超过 60 字符
+- 商品详情页主图容器方形白底与细节展示图居中布局
+- `trust_badges` 出口转换为 snake_case 契约，避免站点配置 camelCase 破坏渲染
+- 产品接口重复定义 `trust_badges` 清理
+
+**AI**
+- 推荐卡片字段错配与跨物种、跨品类误推荐
+- LLM 客户端显式声明 User-Agent，规避 Cloudflare AI Gateway 1010 拦截
+- 工单处理赋值改用 Any 视图消除 mypy 报错；商品快照兼容 dict/ORM 两种仓储返回
+
+### 变更
+
+**工程质量门禁**
+- backend `mypy` 检查范围由 `src/` 扩为全量 `.`（含根级脚本与 `scripts/`），避免根级死代码逃过 CI
+- CI `test-backend` 新增 `ruff format --check` 步骤，对齐 DEV-RULES §13.1 三连门禁
+- 依赖审计修复：解决 `pip-audit` / `pnpm audit` 阻塞 CI 的漏洞项
+- gitleaks diff 扫描跳过已删除行，避免密钥扫描误报
+- pre-commit 自动切换到合规 node 版本；admin 设置页统一 UTF-8 保存
+
+**运维与流程**
+- 代理端口从 v2rayN 配置动态读取，禁止写死
+- 固化 gvproxy usermode 端口转发失效的 NAT 修复方案
+- DEV-RULES 新增 §18–§24：admin 请求层自愈兜底、方案行业对标评审、admin 页面冻结观测、重建范围纪律、拖拽组件插槽规范、Podman Machine 运维基线、运行态版本一致性
+
+### 移除
+
+- `backend/seed_rbac.py`、`seed_profiles.py`、`seed_full.py`、`seed_admin.py`、`seed_simple.py` 与 `backend/scripts/verify_casbin.py`
+  以上脚本均引用已被重构移除的模块（`forge.infrastructure.persistence.database`、`casbin_enforcer` 与 `ORMRegion`），运行必然 `ImportError`，属死代码；admin 初始账号由 migration `0033_bootstrap_admin_account.py` 承担，`Dockerfile` 同步移除 `COPY seed_admin.py`
