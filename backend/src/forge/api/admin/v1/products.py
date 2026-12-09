@@ -643,9 +643,7 @@ async def import_products(
 
         # images 列为空时不触达既有图片，避免「没填图片的 CSV」误清空商品图片
         if image_urls:
-            images, image_errors = await _register_image_urls(
-                db, admin, image_urls, sku, str(data.get("name") or "")
-            )
+            images, image_errors = await _register_image_urls(db, admin, image_urls, sku, str(data.get("name") or ""))
             if image_errors:
                 errors.append({"row": idx, "sku": sku, "error": "; ".join(image_errors)})
                 continue

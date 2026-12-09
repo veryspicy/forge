@@ -11,7 +11,6 @@ RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debia
 # Copy source first (needed for editable install)
 COPY pyproject.toml .
 COPY casbin_model.conf .
-COPY seed_admin.py .
 COPY src/ src/
 
 # Install Python dependencies in editable mode (bind mount friendly)
