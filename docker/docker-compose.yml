@@ -123,6 +123,14 @@ services:
     image: apache/rocketmq:5.3.1
     container_name: forge-namesrv
     restart: unless-stopped
+    # RocketMQ 启动链是 sh mqnamesrv -> sh runserver.sh -> java（非 exec），
+    # 信号无法从 PID 1 传到 JVM；不注入 init 时 SIGTERM 无人处理，停机只能吃满
+    # 超时后被 SIGKILL（退出码 137）。注入 podman-init 作为 PID 1 转发信号，
+    # 实测 2s 内以 SIGTERM(143) 自然退出。
+    init: true
+    # 注：podman-compose 1.6.0 不会把 stop_grace_period 转成 podman stop --time，
+    # 本机实际超时由 scripts/dev-down.ps1 显式传入；此处保留取值表达意图并兼容 docker compose。
+    stop_grace_period: 30s
     networks:
       - forge
     ports:
@@ -138,6 +146,10 @@ services:
     image: apache/rocketmq:5.3.1
     container_name: forge-broker
     restart: unless-stopped
+    # 同 namesrv：sh mqbroker -> sh runbroker.sh -> java，非 exec 链，需 init 转发信号，
+    # 否则停机被 SIGKILL(137)，commitlog/consumequeue 来不及落盘。
+    init: true
+    stop_grace_period: 120s
     networks:
       - forge
     ports:
