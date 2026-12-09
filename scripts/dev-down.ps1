@@ -60,9 +60,19 @@ $appServices = @('gateway', 'admin', 'portal-web', 'ai-service', 'backend')
 $infraServices = @('rocketmq-broker', 'rocketmq-namesrv', 'minio', 'redis', 'postgres')
 $services = if ($KeepInfra) { $appServices } else { $appServices + $infraServices }
 
+# Per-service shutdown timeout. podman-compose 1.6.0 does not translate
+# stop_grace_period from the compose file into `podman stop --time`, so the timeout has to
+# be passed explicitly here; otherwise every service stops with podman's default of 10s.
+$stopTimeout = @{
+    'rocketmq-broker'  = 120   # flush commitlog / consumequeue
+    'rocketmq-namesrv' = 30
+    'postgres'         = 120   # finish checkpoint before shutdown
+}
+
 foreach ($svc in $services) {
-    Write-Output "[dev-down] stopping $svc"
-    & podman-compose --project-name $ProjectName -f $ComposeFile stop $svc
+    $timeout = if ($stopTimeout.ContainsKey($svc)) { $stopTimeout[$svc] } else { 30 }
+    Write-Output "[dev-down] stopping $svc (timeout ${timeout}s)"
+    & podman-compose --project-name $ProjectName -f $ComposeFile stop -t $timeout $svc
     if ($LASTEXITCODE -ne 0) {
         throw "[dev-down] podman-compose stop $svc failed with exit code $LASTEXITCODE"
     }
@@ -71,6 +81,23 @@ foreach ($svc in $services) {
 if ($KeepInfra) {
     Write-Output '[dev-down] done, infra services left running'
     return
+}
+
+# Self-check: RocketMQ must exit via the forwarded SIGTERM (0 or 143). An exit code of 137
+# means the JVM never saw the signal and the container was SIGKILLed after the timeout --
+# broker may then lose the commitlog tail. The containers rely on `init: true` in the
+# compose file to relay signals to the sh -> sh -> java chain.
+foreach ($pair in @(@('rocketmq-broker', 'forge-broker'), @('rocketmq-namesrv', 'forge-namesrv'))) {
+    $code = (& podman inspect --format '{{.State.ExitCode}}' $pair[1] | Out-String).Trim()
+    if ($code -eq '137') {
+        Write-Warning "[dev-down] $($pair[0]) exit code 137 (SIGKILL): init/signal forwarding is not working"
+    }
+    elseif ($code -ne '0' -and $code -ne '143') {
+        Write-Warning "[dev-down] $($pair[0]) exit code $code, expected 0 or 143"
+    }
+    else {
+        Write-Output "[dev-down] $($pair[0]) stopped gracefully (exit $code)"
+    }
 }
 
 # Self-check: a clean shutdown ends with an explicit "database system is shut down"
