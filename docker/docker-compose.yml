@@ -45,9 +45,23 @@ services:
       - "5433:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
+    # 停机韧性（rootless podman / WSL2 环境必须）：
+    # 默认 stop 流程为 SIGTERM → 10s 后 SIGKILL。postgres:16 对 SIGTERM 走
+    # smart shutdown（等所有客户端断开），backend 长连接会让它一直等到超时被
+    # SIGKILL，等于掉电式中断，日志即 "database system was not properly shut
+    # down; automatic recovery in progress" + "invalid record length ... got 0"。
+    # 改为 SIGINT 触发 fast shutdown：立即断开客户端、写完 checkpoint 后退出。
+    stop_signal: SIGINT
+    stop_grace_period: 120s
+    # checkpoint 由默认 5min 缩短到 60s，把崩溃恢复需要重放的 WAL 尾部窗口
+    # 压到最小，降低 "invalid record length" 命中概率。
     command: >
       postgres
       -c max_connections=200
+      -c checkpoint_timeout=60s
+    # 默认 64MB shared memory 在并行查询 / 大事务下会退化为磁盘临时文件，
+    # 放大 WSL 虚拟盘 I/O 抖动，进而增加 checkpoint 写盘被中断的风险。
+    shm_size: 1gb
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 10s
@@ -145,6 +159,10 @@ services:
     image: forge-backend:latest
     container_name: forge-backend
     restart: unless-stopped
+    # 给 lifespan shutdown 的 engine.dispose() 预留时间，避免 SIGTERM 后
+    # 立即 SIGKILL 导致连接池未经关闭就被强杀（残留连接会让 postgres 报
+    # signal 13: Broken pipe）。
+    stop_grace_period: 30s
     networks:
       - forge
     ports:

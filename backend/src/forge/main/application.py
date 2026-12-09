@@ -39,6 +39,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         stop_scheduler()
     except ImportError:
         pass
+    # 显式释放数据库连接池。uvicorn 收到 SIGTERM 后若仍有存活连接，进程退出时
+    # 内核会向残留 TCP 连接发 RST/FIN，PostgreSQL 后端进程写结果集即触发
+    # "server process ... was terminated by signal 13: Broken pipe"，
+    # 并让数据库在下次启动时进入 crash recovery。dispose 主动送终止包并等
+    # 连接归还，是消除该信号的最小必要动作。
+    try:
+        from forge.main.dependencies import engine
+
+        await engine.dispose()
+    except ImportError:
+        pass
 
 
 app = FastAPI(
