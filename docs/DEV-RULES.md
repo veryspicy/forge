@@ -627,7 +627,7 @@ podman exec forge-postgres psql -U postgres -d forge -c "SELECT count(*) FROM di
 
 ### 13.3 CI 门槛（.github/workflows/ci-cd.yml）
 
-- **test-backend**：ruff + mypy + pytest（含覆盖率上报）+ pip-audit（Python 依赖漏洞）
+- **test-backend**：ruff check `src/` + ruff format --check `src/` + mypy 全量 `.`（含根级脚本与 `scripts/`，避免根级死代码逃过 CI）+ pytest（含覆盖率上报）+ pip-audit（Python 依赖漏洞）
 - **test-frontend**：eslint + vitest + typecheck + build + `pnpm audit --prod`
 - **test-admin**：lint（oxlint + eslint）+ vue-tsc + build + `pnpm audit --prod`
 - **security-scan**：gitleaks 全仓密钥扫描（含历史提交）
