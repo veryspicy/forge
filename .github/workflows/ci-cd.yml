@@ -231,7 +231,7 @@ jobs:
           docker push ${{ env.HARBOR_SERVER }}/${{ env.HARBOR_PROJECT }}/admin:${{ steps.img.outputs.tag }}
       
       - name: Image vulnerability scan (trivy)
-        uses: aquasecurity/trivy-action@v0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: image
           image-ref: ${{ env.HARBOR_SERVER }}/${{ env.HARBOR_PROJECT }}/backend:${{ steps.img.outputs.tag }}
