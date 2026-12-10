@@ -27,6 +27,10 @@ $ErrorActionPreference = 'Continue'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $repoRoot
 
+# Decode native git output as UTF-8 so commit subjects keep their real characters
+# (CN console codepage would otherwise mangle BOM/zero-width prefixes into mojibake).
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch { }
+
 $reportLines = New-Object System.Collections.Generic.List[string]
 $blockers = New-Object System.Collections.Generic.List[string]
 
@@ -42,6 +46,8 @@ function Test-Command {
 }
 
 $head = git branch --show-current
+# Release scope: comparing a release source branch against main (not the merge-to-dev run).
+$isReleaseScope = ($Base -ne 'dev')
 $timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $reportPath = Join-Path $repoRoot "temp\code-review-report-$timestamp.md"
 $hasCommits = $false
@@ -58,14 +64,21 @@ if ($status) {
 }
 
 if ($head -and $head -notmatch '^(feature|fix|hotfix)/') {
-    Write-Report 'BLOCKER' "Branch '$head' does not follow feature/|fix/|hotfix/ naming (DEV-RULES 1.2)."
+    if ($isReleaseScope -and $head -eq 'dev') {
+        Write-Report 'PASS' "Branch naming OK: 'dev' is the release source when comparing against '$Base' (DEV-RULES 1.2/2.x)."
+    } else {
+        Write-Report 'BLOCKER' "Branch '$head' does not follow feature/|fix/|hotfix/ naming (DEV-RULES 1.2)."
+    }
 } else {
     Write-Report 'PASS' "Branch naming OK: $head"
 }
 
 # ---------- 2. Commit convention ----------
-$commits = git log "$Base..HEAD" --no-merges --format=%s 2>$null
-if ($commits) {
+# Strip BOM / zero-width chars: commits whose subject was written on Windows tooling can carry U+FEFF,
+# which would otherwise fail the Conventional Commits prefix match.
+$commits = @(git log "$Base..HEAD" --no-merges --format=%s 2>$null |
+    ForEach-Object { $_ -replace '^[\uFEFF\u200B-\u200D\u2060]+', '' })
+if ($commits.Count -gt 0) {
     $hasCommits = $true
     $bad = @($commits | Where-Object { $_ -notmatch '^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([^)]+\))?!?: .+' })
     if ($bad.Count -gt 0) {
