@@ -25,9 +25,7 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     op.execute(
-        sa.text(
-            "ALTER TABLE products ADD COLUMN IF NOT EXISTS seo_translations JSONB DEFAULT '{}'::jsonb NOT NULL"
-        )
+        sa.text("ALTER TABLE products ADD COLUMN IF NOT EXISTS seo_translations JSONB DEFAULT '{}'::jsonb NOT NULL")
     )
     op.execute(
         sa.text(

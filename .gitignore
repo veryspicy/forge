@@ -27,6 +27,7 @@ browser-test-screenshots/
 temp/
 temp_product_images/
 temp_*
+_tmp_*
 .pnpm-store/
 .codebuddy/
 *.pid
