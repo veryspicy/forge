@@ -17,6 +17,7 @@ declare module "@elegant-router/types" {
   export type RouteMap = {
     "root": "/";
     "not-found": "/:pathMatch(.*)*";
+    "content-list": "/content/list";
     "403": "/403";
     "404": "/404";
     "500": "/500";
@@ -25,11 +26,14 @@ declare module "@elegant-router/types" {
     "ai-probe": "/ai-probe";
     "brands": "/brands";
     "categories": "/categories";
+    "content": "/content";
+    "content-edit": "/content-edit";
     "dashboard": "/dashboard";
     "iframe-page": "/iframe-page/:url";
     "login": "/login/:module(pwd-login|code-login|register|reset-pwd|bind-wechat)?";
     "orders": "/orders";
     "orders-detail": "/orders-detail";
+    "payment-config": "/payment-config";
     "pricing": "/pricing";
     "product-types": "/product-types";
     "products": "/products";
@@ -42,6 +46,7 @@ declare module "@elegant-router/types" {
     "shipments": "/shipments";
     "site-config": "/site-config";
     "suppliers": "/suppliers";
+    "tax-config": "/tax-config";
     "users": "/users";
   };
 
@@ -62,6 +67,7 @@ declare module "@elegant-router/types" {
     RouteKey,
     | "root"
     | "not-found"
+    | "content-list"
   >;
 
   /**
@@ -82,11 +88,14 @@ declare module "@elegant-router/types" {
     | "ai-probe"
     | "brands"
     | "categories"
+    | "content"
+    | "content-edit"
     | "dashboard"
     | "iframe-page"
     | "login"
     | "orders"
     | "orders-detail"
+    | "payment-config"
     | "pricing"
     | "product-types"
     | "products"
@@ -99,6 +108,7 @@ declare module "@elegant-router/types" {
     | "shipments"
     | "site-config"
     | "suppliers"
+    | "tax-config"
     | "users"
   >;
 
@@ -109,6 +119,7 @@ declare module "@elegant-router/types" {
     CustomRouteKey,
     | "root"
     | "not-found"
+    | "content-list"
   >;
 
   /**
@@ -126,9 +137,12 @@ declare module "@elegant-router/types" {
     | "ai-probe"
     | "brands"
     | "categories"
+    | "content-edit"
+    | "content"
     | "dashboard"
     | "orders-detail"
     | "orders"
+    | "payment-config"
     | "pricing"
     | "product-types"
     | "products-detail"
@@ -141,6 +155,7 @@ declare module "@elegant-router/types" {
     | "shipments"
     | "site-config"
     | "suppliers"
+    | "tax-config"
     | "users"
   >;
 
@@ -151,6 +166,7 @@ declare module "@elegant-router/types" {
     CustomRouteKey,
     | "root"
     | "not-found"
+    | "content-list"
   >;
 
   /**

@@ -256,13 +256,39 @@ const customRoutes = [
         meta: {
           title: 'Site Config',
           i18nKey: 'route.site-config',
+          icon: 'mdi:cog-outline',
+          order: 1,
           roles: ['super_admin', 'admin', 'operator']
+        }
+      },
+      {
+        name: 'payment-config',
+        path: '/payment-config',
+        component: 'layout.base$view.payment-config',
+        meta: {
+          title: 'Payment Channels',
+          i18nKey: 'route.payment-config',
+          icon: 'mdi:credit-card-settings-outline',
+          order: 2,
+          roles: ['super_admin', 'admin']
+        }
+      },
+      {
+        name: 'tax-config',
+        path: '/tax-config',
+        component: 'layout.base$view.tax-config',
+        meta: {
+          title: 'Tax Config',
+          i18nKey: 'route.tax-config',
+          icon: 'mdi:percent-outline',
+          order: 3,
+          roles: ['super_admin', 'admin']
         }
       }
     ]
   },
 
-  // ============ 8. System ============
+  // ============ 9. System ============
   {
     name: 'system',
     path: '/system',
@@ -270,7 +296,7 @@ const customRoutes = [
       title: 'System',
       i18nKey: 'route.system',
       icon: 'mdi:cog',
-      order: 8,
+      order: 9,
       roles: ['super_admin', 'admin']
     },
     redirect: '/admin-users',
@@ -320,6 +346,46 @@ const customRoutes = [
           i18nKey: 'route.ai-config',
           icon: 'mdi:brain',
           order: 4,
+          roles: ['super_admin', 'admin']
+        }
+      }
+    ]
+  },
+
+  // ============ 8. CMS Content ============
+  {
+    name: 'content',
+    path: '/content',
+    meta: {
+      title: 'Content',
+      i18nKey: 'route.content',
+      icon: 'mdi:file-document-outline',
+      order: 8,
+      roles: ['super_admin', 'admin']
+    },
+    redirect: '/content/list',
+    children: [
+      {
+        name: 'content-list',
+        path: '/content/list',
+        component: 'layout.base$view.content',
+        meta: {
+          title: 'Content List',
+          i18nKey: 'route.content-list',
+          icon: 'mdi:file-document-outline',
+          order: 1,
+          roles: ['super_admin', 'admin']
+        }
+      },
+      {
+        name: 'content-edit',
+        path: '/content/edit',
+        component: 'layout.base$view.content-edit',
+        meta: {
+          title: 'Edit Content',
+          i18nKey: 'route.content-edit',
+          hideInMenu: true,
+          activeMenu: 'content-list',
           roles: ['super_admin', 'admin']
         }
       }

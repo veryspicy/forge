@@ -2,7 +2,7 @@
 
 > 适用范围：Windows 11 + WSL2 + podman machine 容器化开发环境。
 > 本文档是环境事实基线 + 故障恢复 SOP。**环境问题必须先查本文档，禁止从头排查**。
-> 最后更新：2026-09-09（固化原因：8080 端口转发问题重复发生且每次从头排查；2026-09-09 补充 wsl --update 后 machine 卡 Starting / 52293 转发异常 SOP，并统一发行版内 podman 至 6.1.1）
+> 最后更新：2026-10-30（固化原因：8080 端口转发问题重复发生且每次从头排查；2026-09-09 补充 wsl --update 后 machine 卡 Starting / 52293 转发异常 SOP，并统一发行版内 podman 至 6.1.1；2026-10-25 固化 gvproxy usermode 转发失效修复：`UserModeNetworking=false`（NAT），禁止切回 true，见 §6.1；2026-10-27 固化 MinIO 镜像源与 DNS 通路，防止重建时重复踩 minio 官方镜像下架与 DNS 解析坑；2026-10-30 修正 entrypoint 策略：实测该镜像 s6 入口 /init 硬编码 server /config 且不读 MINIO_OPTS，必须显式绕过 s6）
 
 ---
 
@@ -92,9 +92,20 @@ podman start forge-postgres forge-redis forge-minio forge-namesrv forge-broker f
 # 5. 等待 backend healthy（约 1-2 分钟）
 podman ps --filter "name=forge-backend"
 
-# 6. 验证链路（注意用 127.0.0.1）
-Invoke-WebRequest http://127.0.0.1:8080/            # 期望 200
-podman exec forge-gateway curl http://backend:8000/health   # 期望 200
+# 6. 全组件健康检查（恢复/修复完成声明前强制，禁止单链路验证即声称修复）
+# 6.1 容器状态逐个核对（10 容器全部 Up 且 healthy；forge-init-admin 已移除，不参与）
+podman ps -a --format "table {{.Names}}\t{{.Status}}"
+# 期望：forge-postgres/redis/minio/namesrv/broker/backend/ai/portal-web/admin/gateway 全部 Up，
+# backend/ai/admin/gateway 等应 healthy；任一容器 Exited/Restarting → 先恢复该容器，禁止跳过
+
+# 6.2 多链路抽样验证（全部通过才算恢复完成；注意用 127.0.0.1）
+Invoke-WebRequest http://127.0.0.1:8080/            # 网关根：期望 302（portal 重定向）
+Invoke-WebRequest http://127.0.0.1:8080/admin/       # admin：期望 200
+podman exec forge-gateway curl http://backend:8000/health   # backend health：期望 200
+# 真实对象存储链路抽样（minio 相关故障必须验，防止只验网关/health 漏掉 minio）：
+# 取一张 C 端真实商品图 URL（如 /minio/product-images/...），Invoke-WebRequest 期望 200
+
+# 6.3 全部通过后方可声称"环境已恢复/修复完成"；有任何异常必须如实报告并继续排查
 
 # 7. 若 gateway 502：检查网络归属
 podman inspect forge-gateway --format '{{json .NetworkSettings.Networks}}'
@@ -104,14 +115,26 @@ podman network connect docker_forge forge-gateway
 
 ## 6. 已知坑位（避免重踩）
 
-1. **user-mode networking 端口注册丢失**：`UserModeNetworking=true` 时，Windows 侧 8080 转发依赖 `podman-net-usermode\entries` 文件注册；WSL 重启 / wslservice 重启后该注册可能丢失（entries 文件为空），Windows 侧 gvproxy 无 8080 监听。**已切换为 `UserModeNetworking=false` 规避；若再切回 true，必须验证 `127.0.0.1:8080` 可用**。
+1. **gvproxy usermode 端口转发失效（固定方案，唯一标准，勿换方案）**：
+   - 现象：`podman machine stop/start`（或 WSL/wslservice 重启）后，Windows 主机 `127.0.0.1:8080 / 3000` 超时（容器内部链路正常，rootlessport 在 machine 内正常监听 8080/3000，但 gvproxy 不绑定宿主端口）；`UserModeNetworking=true` 时 Windows 侧 8080 转发依赖 `podman-net-usermode\entries` 注册，WSL 重启 / wslservice 重启后注册丢失（entries 文件为空），Windows 侧 gvproxy 无 8080 监听。
+   - **固定方案（方案A，2026-10-25 用户确认固化，禁止每次换不同方案）**：切回 WSL 默认 NAT 模式，不再使用 usermode networking：
+     1. `podman machine stop`（必须先在停止状态才能 set）
+     2. `podman machine set --user-mode-networking=false`（若报 `RTNETLINK answers: File exists`，确认 machine 已停止后重试一次即可成功）
+     3. `podman machine start` → `podman machine inspect` 确认 `UserModeNetworking: false`
+     4. 拉起容器：`podman-compose --project-name docker -f D:\codeRepo\forge\docker\docker-compose.yml up -d`
+     5. 验证：`Test-NetConnection 127.0.0.1 -Port 8080/3000` 均 TcpTestSucceeded=True，`Invoke-WebRequest http://127.0.0.1:8080/` 与 `http://127.0.0.1:3000/` 返回 200。
+   - **禁止**：不要再切回 `UserModeNetworking=true`（升级 podman / 深挖 gvproxy / 反复 stop-start 探测均不作为备选方案）；machine 重建时同样保持 false（见 PODMAN-RECONSTRUCTION-SOP §2 补充坑位）。
 2. **容器网络错位**：`docker_forge` 与 `forge` 是两个不同网络（前者 compose 创建、后者可能是手动创建残留）。gateway 连错网络会 502。所有容器统一挂 `docker_forge`。
-3. **machine 重启后容器不自动恢复**：必须手动 `podman start` 全部容器（restart=unless-stopped 在 machine 层面不生效）。
-4. **init-admin 阻塞 compose（已解决）**：根因是 `backend/seed_admin.py` 第 35 行 import 已删除的 `casbin_enforcer` 模块，导致 `forge-init-admin` 容器必然 Exited(1)，compose up 每次尝试重建该一次性容器而卡住。2026-08-24 方案A落地：已从 docker-compose.yml 移除 init-admin 服务定义（compose 不再包含该服务），并修复 seed_admin.py（移除 casbin 引用，RBAC 数据由 migration + API 落地，admin 可正常登录）。seed_admin.py 保留为手动初始化脚本（容器内 `python /app/seed_admin.py`），不再参与 compose 生命周期。
+3. **machine 重启后容器不自动恢复**：必须手动 `podman start` 全部容器（restart=unless-stopped 在 machine 层面不生效）。**Exited(0) 不代表容器健康**——2026-10-17 forge-minio 曾 Exited(0) 四天未被自动拉起（machine 停止导致的正常退出不触发 restart），期间 C 端商品图全 404。
+4. **init-admin 阻塞 compose（已解决）**：根因是 `backend/seed_admin.py` 第 35 行 import 已删除的 `casbin_enforcer` 模块，导致 `forge-init-admin` 容器必然 Exited(1)，compose up 每次尝试重建该一次性容器而卡住。2026-08-24 方案A落地：已从 docker-compose.yml 移除 init-admin 服务定义（compose 不再包含该服务），并修复 seed_admin.py（移除 casbin 引用，RBAC 数据由 migration + API 落地，admin 可正常登录）。seed_admin.py 保留为手动初始化脚本（容器内 `python /app/seed_admin.py`），不再参与 compose 生命周期。**2026-12-10 更新**：该脚本与 seed_rbac / seed_profiles / seed_full / seed_simple、scripts/verify_casbin.py 均引用已被重构删除的 `forge.infrastructure.persistence.database`、`forge.infrastructure.casbin_enforcer` 与 `ORMRegion`，导入即 ImportError，属死代码，已全部删除；admin 初始账号由 migration `0033_bootstrap_admin_account.py` 承担，Dockerfile 同步移除 `COPY seed_admin.py`，仓库不再保留任何 seed 脚本。
 5. **podman-compose 曾被 SAC 误拦截（已解决）**：Smart App Control 曾误拦 podman-compose.exe 及 uv/venv Python 可执行文件（python.exe、alembic.exe、uvicorn.exe、.pyd 等，均无微软信誉签名）；2026-08-24 用户手动关闭 SAC 后恢复可用。SAC 关闭不可逆（重新开启需重置 Windows）。若再遇 App Control 拦截，先查 SAC 状态（Windows 安全中心 → 应用和浏览器控制）与 CodeIntegrity 事件日志（3076/3077）。
 6. **admin 静态资源缓存**：admin 重建后浏览器需 Ctrl+Shift+R 硬刷新（nginx 强缓存），见 DEV-RULES §3.2。
 7. **wsl --update 后 machine 卡 Starting / 52293 转发异常**：`wsl --update`（或 WSL 内核/组件升级）后，machine json 可能残留 `Starting=true`，Windows 侧到发行版 sshd 52293 连接被拒，客户端报 Cannot connect。镜像网络模式下内核更新后 wslservice 未完整复位所致。完整修复见 §7。
 8. **WSL VM 空闲自动关闭（假掉线）**：WSL 默认 `vmIdleTimeout=60000ms`，VM 空闲约 60s 被自动关闭，表现为"掉线"；已通过 `.wslconfig` 设置 `[wsl2] vmIdleTimeout=-1` 与 `[general] instanceIdleTimeout=-1` 根治。若再出现类似掉线，先查 `.wslconfig` 是否仍含该配置（WSL 更新可能重置）。
+9. **minio 官方镜像下架（已固化）**：Docker Hub 自 2025-10 起停止分发 `minio/minio` 仓库，任何 Docker Hub 代理（Harbor/公共加速器）均无法回源，拉取表现为空列表/静默卡死/exit 125。**必须使用 `ghcr.io/imagegenius/minio:latest`**，且显式绕过其 s6 入口（`entrypoint: ["minio"]` + `command: ["server", "/data", ...]`，实测 /init 硬编码 `server /config` 且不读 MINIO_OPTS，见 §8.1）。compose 已固化该镜像，重建直接 `podman-compose up -d` 即可，见 §8。
+10. **容器内 DNS 解析失败（已固化）**：backend 解析不到 `minio` 主机名时 P4 下载接口 503。根因：手动 `podman run` 缺 `--network-alias`，或曾用注入 `/etc/hosts` 写死 IP（**podman restart 会重置 /etc/hosts，IP 方案必然失效**）。正确通路：容器挂 `docker_forge` 网络 + compose 服务名（或 `--network-alias minio`）做 DNS 别名，backend 用 `MINIO_ENDPOINT=minio:9000`，见 §8。
+11. **恢复后漏查全组件导致误报"已修复"（2026-10-17）**：forge-minio Exited(0) 导致 C 端商品图 404，手动拉起 minio + restart backend 后仅抽样图片 200 即声称修复，未核对其余 9 容器。根因：恢复验证只覆盖故障单链路。强制：任何环境恢复/修复后必须执行 §5 步骤 6 的全组件健康检查，全绿才可声明完成。
+12. **git hooks 归属单一是本机基线（2026-11-06 核对固化）**：本机 `.git/hooks/pre-commit` 与 `commit-msg` 均由 **simple-git-hooks** 安装（入口分别是 `scripts/pre-commit.mjs`、`portal-web/scripts/check-commit-msg.mjs`），backend 的 `pre-commit` 框架在本机不可用（`%APPDATA%\uv\tools\pre-commit` 为空壳、`~\.local\precommit-env` 无二进制），其 ruff/mypy 职责已并入 `scripts/pre-commit.mjs`。**不要安装第二套安装器**——两套都写同一 hook 文件，后装者静默覆盖先装者，提交会在无报错情况下不跑质量门禁。环境重建后核对命令：`Get-Content .git/hooks/pre-commit`（应为 `node scripts/pre-commit.mjs`）、`Get-Content .git/hooks/commit-msg`（应为 `node portal-web/scripts/check-commit-msg.mjs`）；损坏时用 `cd portal-web; pnpm install` 恢复。完整条款见 DEV-RULES §13.2。
 
 ---
 
@@ -227,3 +250,79 @@ Invoke-WebRequest -Uri 'http://127.0.0.1:8080/' -UseBasicParsing -TimeoutSec 15 
 - 日常统一使用 `podman machine start/stop` 管理生命周期；`wsl --terminate` 仅用于 stop 失败的强制停止兜底，且恢复仍须走 `podman machine start` 并等待 list 显示 Running，勿直接 `wsl -d` 进入操作。
 - WSL 侧 `.wslconfig` 已配置 `[wsl2] vmIdleTimeout=-1` 与 `[general] instanceIdleTimeout=-1`，避免 VM 空闲约 60 秒被自动关闭造成新一轮"掉线"误判。
 - 本机发行版内 podman 已与 Windows 侧统一为 6.1.1（rhcontainerbot COPR），后续升级保持两侧版本一致。
+
+---
+
+## 8. MinIO 镜像与 DNS 通路固化（2026-10-27 生效）
+
+> 背景：P4 下载链路曾反复 503。两次踩坑根因：(a) compose 引用已下架的 `minio/minio:latest`，重建必失败；(b) backend 解析不到 minio 主机名（手动 run 缺别名 / /etc/hosts 写死 IP 被 restart 重置）。以下配置为已验证通路，**禁止绕开自行另起炉灶**。
+
+### 8.1 镜像源（铁律）
+
+| 项 | 值 |
+|---|---|
+| 镜像 | `ghcr.io/imagegenius/minio:latest`（本地已验证可拉取，571MB） |
+| 禁用 | `minio/minio:latest` / `docker.io/minio/*`——Docker Hub 自 2025-10 停止分发，任何代理无法回源 |
+| 入口 | LinuxServer.io 风格：`Entrypoint=/init`，启动参数经环境变量 `MINIO_OPTS` 传入 |
+| 数据目录 | `/data`（compose 挂载 `minio-data:/data`，与已验证 run 一致） |
+
+### 8.2 DNS 通路（铁律）
+
+- backend 通过 `MINIO_ENDPOINT=minio:9000` 访问 MinIO；`minio` 是 **DNS 别名**，不是 IP。
+- compose 部署：服务名 `minio` 自动注册为 `docker_forge` 网络别名，backend 挂同一网络即可解析（现网已生效）。
+- 手动 run 场景：必须带 `--network docker_forge --network-alias minio`。
+- **禁止**在容器 `/etc/hosts` 注入固定 IP——`podman restart` 会重置 `/etc/hosts`，IP 方案必然失效。
+
+### 8.3 compose 已固化配置（docker/docker-compose.yml）
+
+```yaml
+  minio:
+    image: ghcr.io/imagegenius/minio:latest
+    container_name: forge-minio
+    restart: unless-stopped
+    networks:
+      - forge
+    ports:
+      - "9002:9000"
+      - "9003:9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    # 必须显式绕过 s6：镜像默认入口 /init 硬编码 minio server /config（数据落 /config
+    # 而非卷 /data），且不读 MINIO_OPTS；与手动 run 稳定态一致直接以 minio 为 PID1
+    entrypoint: ["minio"]
+    command: ["server", "/data", "--console-address", ":9001"]
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9000/minio/health/live || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+```
+
+注意：compose 网络逻辑名 `forge` ≠ 实际网络名 `docker_forge`（见 §6 坑位 2），backend 亦挂同一 compose 网络。
+
+### 8.4 重建与验证流程
+
+```powershell
+# 1. 重建/拉起 MinIO（compose 会按新镜像重建，无需手动 run）
+cd D:\codeRepo\forge\docker
+podman-compose --project-name docker -f docker-compose.yml up -d forge-minio
+
+# 2. 确认容器 Running 且 healthy
+podman ps --filter "name=forge-minio"
+
+# 3. DNS 通路验证（backend 内解析 minio）
+podman exec forge-backend sh -lc 'getent hosts minio && curl -fsS http://minio:9000/minio/health/live && echo DNS_OK'
+
+# 4. 端到端链路（P4 下载走通）
+Invoke-WebRequest -Uri 'http://127.0.0.1:8002/api/v1/health' -UseBasicParsing -TimeoutSec 15
+# 下载接口 200 即通路；503 时按 §5 先查全部依赖容器状态（podman ps -a）
+```
+
+### 8.5 machine 重启后的恢复（衔接 §5）
+
+- podman machine 重启后基础容器**不会**自动恢复（restart=unless-stopped 在 machine 层面不生效），先 `podman start forge-postgres forge-redis forge-minio ...` 再测端到端。
+- backend 500 且日志无 traceback 时，先 `podman ps -a` 确认依赖容器状态，按需 `podman-compose up -d` 拉起依赖，禁止直接改代码排查 DNS。
+

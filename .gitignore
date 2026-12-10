@@ -27,11 +27,17 @@ browser-test-screenshots/
 temp/
 temp_product_images/
 temp_*
+_tmp_*
 .pnpm-store/
 .codebuddy/
 *.pid
 *.ps1
 !docker/rebuild-admin.ps1
 !docker/check-admin.ps1
+!docker/rebuild-service.ps1
+!docker/preflight.ps1
+!docker/up.ps1
 portal-web/.output/
 !scripts/*.ps1
+backend/uploads/
+backend/uploads/site/

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
-import { NButton, NColorPicker, NInput, NInputNumber, NSelect, NSwitch, NTag } from 'naive-ui';
+import { NButton, NCheckbox, NColorPicker, NInput, NInputNumber, NSelect, NSlider, NSwitch, NTag } from 'naive-ui';
 import { VueDraggable } from 'vue-draggable-plus';
 import { useDiyStore, SITE_CONFIG_ITEMS, THEME_PRESETS } from '@/store/modules/diy';
 import type { SelectedElementInfo } from '@/store/modules/diy';
@@ -104,6 +104,82 @@ const localeTabsOptions = computed(() => {
     return { label: found?.label || locale, value: locale };
   });
 });
+
+/** 多语言总闸（i18n.enabled，缺省 true：兼容未写入该字段的存量配置） */
+const i18nEnabled = computed({
+  get: () => config.value.i18n?.enabled !== false,
+  set: (val: boolean) => {
+    if (!config.value.i18n) config.value.i18n = {};
+    config.value.i18n.enabled = val;
+  }
+});
+
+/** 默认语言候选：优先已勾选语言（空清单时退回全集） */
+const defaultLocaleOptions = computed(() => {
+  const locales: string[] = (config.value.i18n?.locales || []).filter(Boolean);
+  const pool = locales.length > 0 ? localeOptions.filter(opt => locales.includes(opt.value)) : localeOptions;
+  return pool.length > 0 ? pool : localeOptions;
+});
+
+/** 生效语言预览（总闸关闭 → 仅默认语言） */
+const effectiveLocaleLabels = computed(() => {
+  const def = String(config.value.i18n?.defaultLocale || 'en');
+  const codes = i18nEnabled.value ? (config.value.i18n?.locales || [def]) : [def];
+  return codes
+    .filter(Boolean)
+    .map((code: string) => localeOptions.find(opt => opt.value === code)?.label || code)
+    .join('、');
+});
+
+/** 法务信息按语言覆盖：占位符落在语法内嵌位置时（de: “Recht von {{JURISDICTION}}”）
+ *  需要该语言自己的写法，留空字段回退全局值。 */
+const legalOverrideLocale = ref('de');
+const legalOverrideLocaleOptions = [
+  { label: 'English (en)', value: 'en' },
+  { label: '中文 (zh)', value: 'zh' },
+  { label: 'Deutsch (de)', value: 'de' },
+  { label: 'Français (fr)', value: 'fr' },
+  { label: 'العربية (ar)', value: 'ar' }
+];
+type LegalOverrideField = 'companyLegalName' | 'registeredAddress' | 'privacyEmail' | 'jurisdiction';
+
+function emptyLegalOverride() {
+  return { companyLegalName: '', registeredAddress: '', privacyEmail: '', jurisdiction: '' };
+}
+
+/** 取（必要时创建）指定语言的覆盖桶，保证 v-model 写入落在 store.siteConfig 上 */
+function legalOverrideBucket(lang: string) {
+  const legal = config.value.legal as any;
+  if (!legal.byLocale || typeof legal.byLocale !== 'object') legal.byLocale = {};
+  if (!legal.byLocale[lang]) legal.byLocale[lang] = emptyLegalOverride();
+  return legal.byLocale[lang] as Record<LegalOverrideField, string>;
+}
+
+const legalOverride = computed(() => legalOverrideBucket(legalOverrideLocale.value));
+
+/** 各语言 {{JURISDICTION}} 内嵌句式的推荐写法（只填空字段，不覆盖已填内容） */
+const SUGGESTED_JURISDICTION: Record<string, string> = {
+  en: 'the People\u2019s Republic of China',
+  zh: '中华人民共和国',
+  de: 'der Volksrepublik China',
+  fr: 'la République populaire de Chine',
+  ar: 'جمهورية الصين الشعبية'
+};
+
+function applySuggestedJurisdictions() {
+  Object.entries(SUGGESTED_JURISDICTION).forEach(([lang, value]) => {
+    const bucket = legalOverrideBucket(lang);
+    if (!bucket.jurisdiction) bucket.jurisdiction = value;
+  });
+}
+
+watch(
+  () => legalOverrideLocale.value,
+  lang => {
+    legalOverrideBucket(lang);
+  },
+  { immediate: true }
+);
 
 const FLAG_LABELS: Record<string, string> = {
   show_pets_page: '宠物页面',
@@ -541,6 +617,7 @@ function collectUsedResourceIds(): string[] {
     if (id) ids.add(id);
   };
   if (c.brand?.logo?.data && c.brand?.logo?.resourceId) add(c.brand.logo.resourceId);
+  if (c.brand?.favicon && c.brand?.faviconResourceId) add(c.brand.faviconResourceId);
   (c.categories || []).forEach((cat: any) => {
     if (cat?.image && cat?.resourceId) add(cat.resourceId);
   });
@@ -550,11 +627,12 @@ function collectUsedResourceIds(): string[] {
   (c.homeHero?.carousel?.images || []).forEach((img: any) => {
     if (img?.url && img?.resourceId) add(img.resourceId);
   });
+  if (c.watermark?.logoUrl && c.watermark?.logoResourceId) add(c.watermark.logoResourceId);
   return Array.from(ids);
 }
 
 /** 资源选择弹窗状态 */
-type PickerTarget = 'brandLogo' | 'heroBg' | 'categoryImage' | 'carouselImage' | 'carouselImageNew';
+type PickerTarget = 'brandLogo' | 'favicon' | 'heroBg' | 'categoryImage' | 'carouselImage' | 'carouselImageNew' | 'watermarkLogo';
 const picker = reactive<{ show: boolean; target: PickerTarget | null; multiple: boolean; index: number }>({
   show: false,
   target: null,
@@ -576,6 +654,10 @@ function onResourcePicked(items: ResourceItem[]) {
     case 'brandLogo':
       config.value.brand.logo.data = first.url;
       config.value.brand.logo.resourceId = first.id;
+      break;
+    case 'favicon':
+      config.value.brand.favicon = first.url;
+      config.value.brand.faviconResourceId = first.id;
       break;
     case 'heroBg':
       config.value.homeHero.hero.backgroundImage = first.url;
@@ -606,15 +688,21 @@ function onResourcePicked(items: ResourceItem[]) {
         });
       });
       break;
+    case 'watermarkLogo':
+      config.value.watermark.logoUrl = first.url;
+      config.value.watermark.logoResourceId = first.id;
+      break;
   }
 }
 
 type UploadTarget =
   | { target: 'brandLogo' }
+  | { target: 'favicon' }
   | { target: 'heroBg' }
   | { target: 'categoryImage'; index: number }
   | { target: 'carouselImage'; index: number }
-  | { target: 'carouselImageNew' };
+  | { target: 'carouselImageNew' }
+  | { target: 'watermarkLogo' };
 
 function applyThemePreset(presetKey: string) {
   const preset = THEME_PRESETS[presetKey];
@@ -735,10 +823,9 @@ const activeLocale = ref<string>('en');
 watch(
   () => config.value.i18n?.defaultLocale,
   v => {
-    if (v && !config.value.i18n?.locales?.includes(v)) {
-      // skip
-    }
-    if (v && config.value.i18n?.locales?.length) {
+    // 默认语言必须始终在勾选清单内（已是后端/ C 端派生口径的前提）
+    if (v && Array.isArray(config.value.i18n?.locales) && config.value.i18n.locales.length > 0) {
+      if (!config.value.i18n.locales.includes(v)) config.value.i18n.locales.unshift(v);
       activeLocale.value = v;
     }
   },
@@ -821,6 +908,17 @@ function removeTranslation(k: string) {
     Object.assign(config.value.i18n.translations[locale], rest);
   }
 }
+
+function togglePaymentMethod(m: string, checked: boolean) {
+  if (!config.value.shoppingInfo?.paymentMethods) return;
+  const methods = config.value.shoppingInfo.paymentMethods.methods;
+  if (checked) {
+    if (!methods.includes(m)) methods.push(m);
+  } else {
+    const idx = methods.indexOf(m);
+    if (idx >= 0) methods.splice(idx, 1);
+  }
+}
 </script>
 
 <template>
@@ -882,8 +980,352 @@ function removeTranslation(k: string) {
         </NButton>
       </div>
 
-      <!-- 1. 品牌配置 -->
-      <div v-if="activeConfigKey === 'brand'" class="flex flex-col gap-3">
+      <!-- 0. 店铺设置 -->
+      <div v-if="activeConfigKey === 'store'" class="flex flex-col gap-3">
+        <ConfigCard title="店铺信息">
+          <div class="flex flex-col gap-3">
+            <div class="flex flex-col gap-1">
+              <FieldLabel
+                label="店铺名称"
+                name="brand.name"
+                type="string"
+                range="≤ 50 字符"
+                example="Forge"
+                desc="店铺名称（品牌名），全局展示于页头/页脚及浏览器标题。"
+              />
+              <NInput v-model:value="config.brand.name" placeholder="请输入店铺名称" />
+            </div>
+            <div class="flex flex-col gap-1">
+              <FieldLabel
+                label="品牌标语"
+                name="brand.tagline"
+                type="string"
+                range="≤ 80 字符"
+                example="AI-Powered Pet Supplies"
+                desc="品牌 Slogan；展示在前台页脚等位置。"
+              />
+              <NInput v-model:value="config.brand.tagline" placeholder="品牌标语" />
+            </div>
+            <div class="flex flex-col gap-1">
+              <FieldLabel
+                label="品牌文字颜色"
+                name="brand.nameColor"
+                type="string"
+                range="hex 颜色"
+                example="#0f172a"
+                desc="品牌名称文字颜色。"
+              />
+              <NInput v-model:value="config.brand.nameColor" placeholder="#0f172a" />
+            </div>
+          </div>
+        </ConfigCard>
+
+        <ConfigCard title="品牌 Logo">
+          <div class="flex flex-col gap-3">
+            <div class="flex items-center justify-between gap-2">
+              <FieldLabel
+                label="Logo 类型"
+                name="brand.logo.type"
+                type="enum"
+                range="text | image | svg"
+                example="text"
+                desc="text 用文字 Logo；image 使用上传图片；svg 使用内联 SVG。"
+              />
+              <NSelect
+                v-model:value="config.brand.logo.type"
+                size="small"
+                style="width: 120px"
+                :options="[
+                  { label: '文字', value: 'text' },
+                  { label: '图片', value: 'image' },
+                  { label: 'SVG', value: 'svg' },
+                ]"
+              />
+            </div>
+            <template v-if="config.brand.logo.type === 'image'">
+              <div class="flex flex-col gap-1">
+                <FieldLabel
+                  label="Logo 图片"
+                  name="brand.logo.data"
+                  type="image URL"
+                  range="http(s):// 或上传"
+                  example="https://cdn.example.com/logo.png"
+                  desc="品牌 Logo 图片；上传或从资源库选择。"
+                />
+                <NButton size="small" @click="openResourcePicker({ target: 'brandLogo' })">
+                  <template #icon><SvgIcon icon="mdi:upload" /></template>
+                  上传 / 从资源库选择
+                </NButton>
+              </div>
+              <div v-if="config.brand.logo.data" class="relative">
+                <img
+                  :src="config.brand.logo.data"
+                  class="h-16 w-32 rounded border border-gray-200 object-contain dark:border-gray-700"
+                  alt="Logo"
+                />
+                <NButton
+                  size="tiny"
+                  quaternary
+                  type="error"
+                  class="absolute right-1 top-1"
+                  @click="config.brand.logo.data = ''"
+                >
+                  <template #icon><SvgIcon icon="mdi:close" /></template>
+                </NButton>
+              </div>
+            </template>
+            <template v-else-if="config.brand.logo.type === 'svg'">
+              <div class="flex flex-col gap-1">
+                <FieldLabel
+                  label="SVG 内容"
+                  name="brand.logo.data"
+                  type="string"
+                  range="内联 SVG 代码"
+                  example="<svg>...</svg>"
+                  desc="直接粘贴内联 SVG 代码。"
+                />
+                <NInput v-model:value="config.brand.logo.data" type="textarea" :rows="4" placeholder="<svg>...</svg>" />
+              </div>
+            </template>
+          </div>
+        </ConfigCard>
+
+        <ConfigCard title="浏览器标签图标（Favicon）">
+          <div class="flex flex-col gap-2">
+            <FieldLabel
+              label="浏览器标签图标"
+              name="brand.favicon"
+              type="image URL"
+              range="http(s):// 或上传"
+              example="https://cdn.example.com/favicon.ico"
+              desc="C 端浏览器标签页显示的站点图标；建议 32x32 或 16x16 的 ico/png。留空使用默认图标。"
+            />
+            <NButton size="small" @click="openResourcePicker({ target: 'favicon' })">
+              <template #icon><SvgIcon icon="mdi:upload" /></template>
+              上传 / 从资源库选择
+            </NButton>
+            <div v-if="config.brand.favicon" class="flex items-center gap-2">
+              <img
+                :src="config.brand.favicon"
+                class="h-8 w-8 rounded border border-gray-200 object-contain dark:border-gray-700"
+                alt="Favicon"
+              />
+              <NButton size="tiny" quaternary type="error" @click="config.brand.favicon = ''">
+                <template #icon><SvgIcon icon="mdi:close" /></template>
+              </NButton>
+            </div>
+          </div>
+        </ConfigCard>
+
+        <ConfigCard title="货币与区域">
+          <div class="flex flex-col gap-3">
+            <div class="flex flex-col gap-1">
+              <FieldLabel
+                label="默认货币"
+                name="currencies[0]"
+                type="string (ISO 4217)"
+                range="3 位大写字母代码"
+                example="USD"
+                desc="默认结算/展示货币；即货币列表的第一项。"
+              />
+              <NInput v-model:value="config.currencies[0]" placeholder="默认货币代码 (如 USD, CNY, EUR)" />
+            </div>
+            <div class="flex flex-col gap-1">
+              <FieldLabel
+                label="销售区域"
+                name="regions[]"
+                type="array<string>"
+                range="两位大写国家/地区代码"
+                example="['US','EU','CN']"
+                desc="允许销售/配送的国家或地区代码列表。"
+              />
+              <div v-for="(region, idx) in config.regions" :key="idx" class="flex items-center gap-2">
+                <ConfigCard content-padding="6px 10px" class="flex-1">
+                  <NInput v-model:value="config.regions[idx]" size="small" placeholder="区域代码 (如 US, EU, CN)" />
+                </ConfigCard>
+                <NButton size="tiny" quaternary type="error" class="shrink-0" @click="config.regions.splice(idx, 1)">
+                  <template #icon><SvgIcon icon="mdi:close" /></template>
+                </NButton>
+              </div>
+              <NButton size="small" dashed @click="config.regions.push('')">
+                <template #icon><SvgIcon icon="mdi:plus" /></template>
+                添加区域
+              </NButton>
+            </div>
+          </div>
+        </ConfigCard>
+
+        <ConfigCard title="信任标识">
+          <div class="flex flex-col gap-3">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-sm text-gray-700 dark:text-gray-200">启用免邮（满额免运费）</span>
+              <NSwitch v-model:value="config.trustBadges.freeShipping.enabled" />
+            </div>
+            <div
+              class="flex items-center justify-between gap-2"
+              :class="{ 'pointer-events-none opacity-40': !config.trustBadges.freeShipping.enabled }"
+            >
+              <span class="text-sm text-gray-600 dark:text-gray-300">免邮阈值（金额）</span>
+              <NInputNumber v-model:value="config.trustBadges.freeShipping.threshold" size="small" :min="0" />
+            </div>
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-sm text-gray-700 dark:text-gray-200">启用退换货保障</span>
+              <NSwitch v-model:value="config.trustBadges.returns.enabled" />
+            </div>
+            <div
+              class="flex items-center justify-between gap-2"
+              :class="{ 'pointer-events-none opacity-40': !config.trustBadges.returns.enabled }"
+            >
+              <span class="text-sm text-gray-600 dark:text-gray-300">退换货天数</span>
+              <NInputNumber v-model:value="config.trustBadges.returns.days" size="small" :min="1" />
+            </div>
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-sm text-gray-700 dark:text-gray-200">启用安全结账标识</span>
+              <NSwitch v-model:value="config.trustBadges.secureCheckout.enabled" />
+            </div>
+          </div>
+        </ConfigCard>
+      </div>
+
+      <!-- 法务信息（组1 店铺基础）：CMS 法务页占位符的唯一数据源 -->
+      <div v-else-if="activeConfigKey === 'legal'" class="flex flex-col gap-3">
+        <div
+          class="rounded border border-amber-300/60 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
+        >
+          这里的值会注入到 CMS 法务页正文的占位符中（<code v-pre>{{COMPANY_LEGAL_NAME}}</code> /
+          <code v-pre>{{COMPANY_ADDRESS}}</code> / <code v-pre>{{PRIVACY_EMAIL}}</code> /
+          <code v-pre>{{JURISDICTION}}</code> / <code v-pre>{{LAST_UPDATED}}</code> /
+          <code v-pre>{{VAT_ID}}</code> / <code v-pre>{{RCS_NUMBER}}</code>）。 任一字段留空，引用它的页面（privacy /
+          terms / cookies）即视为未就绪，不会对外展示。
+        </div>
+
+        <ConfigCard title="公司主体">
+          <div class="flex flex-col gap-3">
+            <div class="flex flex-col gap-1">
+              <FieldLabel
+                label="公司法定主体名"
+                name="legal.companyLegalName"
+                type="string"
+                range="与营业执照完全一致"
+                example="Forge Pet Supplies Co., Ltd."
+                desc="德国 Impressum（§5 DDG）、法国 mentions légales 强制披露项。"
+              />
+              <NInput v-model:value="config.legal.companyLegalName" placeholder="如 XXXXXX有限公司" />
+            </div>
+            <div class="flex flex-col gap-1">
+              <FieldLabel
+                label="注册地址"
+                name="legal.registeredAddress"
+                type="string (textarea)"
+                range="可送达地址，含国家"
+                example="XX省XX市XX区XX路XX号（邮编 XXXXXX）"
+                desc="必须是可实际投递的地址，不能只写邮箱或信箱。"
+              />
+              <NInput
+                v-model:value="config.legal.registeredAddress"
+                type="textarea"
+                :autosize="{ minRows: 2, maxRows: 4 }"
+                placeholder="注册地址"
+              />
+            </div>
+            <div class="flex flex-col gap-1">
+              <FieldLabel
+                label="增值税号 (VAT ID)"
+                name="legal.vatId"
+                type="string"
+                range="按注册国格式"
+                example="DE123456789"
+                desc="仅欧盟主体需要（德国 Impressum 要求）；无则留空。"
+              />
+              <NInput v-model:value="config.legal.vatId" placeholder="留空则不注入 VAT 号" />
+            </div>
+            <div class="flex flex-col gap-1">
+              <FieldLabel
+                label="RCS 号"
+                name="legal.rcsNumber"
+                type="string"
+                range="按注册地格式"
+                example="RCS Paris 123 456 789"
+                desc="法国 mentions légales 要求；非法国主体留空。"
+              />
+              <NInput v-model:value="config.legal.rcsNumber" placeholder="留空则不注入 RCS 号" />
+            </div>
+          </div>
+        </ConfigCard>
+
+        <ConfigCard title="联系方式与管辖">
+          <div class="flex flex-col gap-3">
+            <div class="flex flex-col gap-1">
+              <FieldLabel
+                label="隐私联系邮箱"
+                name="legal.privacyEmail"
+                type="email"
+                range="≤ 254 字符"
+                example="privacy@yourdomain.com"
+                desc="隐私政策中数据主体行使权利的收件邮箱（GDpr / CNIL 建议为专用别名）。"
+              />
+              <NInput v-model:value="config.legal.privacyEmail" placeholder="privacy@yourdomain.com" />
+            </div>
+            <div class="flex flex-col gap-1">
+              <FieldLabel
+                label="管辖法律"
+                name="legal.jurisdiction"
+                type="string"
+                range="法律适用 + 管辖地"
+                example="中华人民共和国法律；消费者住所地强制保护规定优先"
+                desc="写入 terms 的适用法律条款；面向欧盟/中东消费者须保留当地强制保护优先。"
+              />
+              <NInput v-model:value="config.legal.jurisdiction" placeholder="如 中华人民共和国法律（消费者保护强制规定优先）" />
+            </div>
+          </div>
+        </ConfigCard>
+
+        <ConfigCard title="生效日期">
+          <div class="flex flex-col gap-1">
+            <FieldLabel
+              label="法务页生效日期"
+              name="legal.lastUpdated"
+              type="string (YYYY-MM-DD)"
+              range="YYYY-MM-DD，留空则不注入"
+              example="2026-11-06"
+              desc="渲染时按页面语言本地化：en → November 6, 2026；de → 6. November 2026；fr/ar → 6 novembre 2026；zh → 2026年11月6日。"
+            />
+            <NInput v-model:value="config.legal.lastUpdated" placeholder="2026-11-06" />
+          </div>
+        </ConfigCard>
+
+        <ConfigCard title="按语言覆盖（可选）">
+          <div class="flex flex-col gap-3">
+            <div class="text-xs leading-relaxed text-gray-500 dark:text-gray-400">
+              占位符落在语法内嵌位置时必须用该语言自己的写法，否则会渲染成病句（例：de 正文 “Es gilt das Recht von
+              <code v-pre>{{JURISDICTION}}</code>”，填「中国」会变成 “Recht von 中国”）。此处只为选定语言覆盖以下字段，留空即回退上方全局值。
+            </div>
+            <div class="flex items-center gap-2">
+              <NSelect v-model:value="legalOverrideLocale" :options="legalOverrideLocaleOptions" size="small" class="w-40" />
+              <NButton size="small" secondary type="primary" @click="applySuggestedJurisdictions">填入推荐管辖写法</NButton>
+            </div>
+            <div class="flex flex-col gap-1">
+              <span class="text-sm text-gray-600 dark:text-gray-300">管辖法律（该语言写法）</span>
+              <NInput v-model:value="legalOverride.jurisdiction" placeholder="如 der Volksrepublik China" />
+            </div>
+            <div class="flex flex-col gap-1">
+              <span class="text-sm text-gray-600 dark:text-gray-300">公司法定主体名</span>
+              <NInput v-model:value="legalOverride.companyLegalName" placeholder="留空回退全局值" />
+            </div>
+            <div class="flex flex-col gap-1">
+              <span class="text-sm text-gray-600 dark:text-gray-300">注册地址</span>
+              <NInput v-model:value="legalOverride.registeredAddress" type="textarea" :autosize="{ minRows: 2, maxRows: 3 }" placeholder="留空回退全局值" />
+            </div>
+            <div class="flex flex-col gap-1">
+              <span class="text-sm text-gray-600 dark:text-gray-300">隐私联系邮箱</span>
+              <NInput v-model:value="legalOverride.privacyEmail" placeholder="留空回退全局值" />
+            </div>
+          </div>
+        </ConfigCard>
+      </div>
+
+      <!-- 2. 主题配置 -->
+      <div v-else-if="activeConfigKey === 'brand'" class="flex flex-col gap-3">
         <!-- 品牌预览卡片：Logo + 品牌名称/标语 -->
         <ConfigCard title="品牌预览">
           <div class="flex items-center gap-3">
@@ -1210,6 +1652,53 @@ function removeTranslation(k: string) {
             desc="正文字体栈，可填 Google Fonts 字体名 + 兜底字体。"
           />
           <NInput v-model:value="config.theme.fontBody" placeholder="如 Inter, sans-serif" />
+
+          <div
+            class="mt-1 rounded border border-dashed border-gray-200 border-solid p-2 text-[11px] leading-relaxed text-gray-400 dark:border-gray-700"
+          >
+            📐 富文本排版：作用于 CMS 内容页、商品详情富文本、DIY 富文本块（共用
+            <code>.prose-forge</code>
+            ）。三项留空即用主站基准 17px / 1.75 / 68ch。
+          </div>
+          <FieldLabel
+            label="正文字号"
+            name="contentStyle.fontSize"
+            type="string (css length)"
+            range="12px ~ 22px"
+            example="17px"
+            desc="正文基准字号，需带单位。留空 = 17px。"
+          />
+          <NInput
+            v-model:value="config.theme.contentStyle.fontSize"
+            placeholder="留空 = 17px"
+            size="small"
+          />
+          <FieldLabel
+            label="正文行高"
+            name="contentStyle.lineHeight"
+            type="string (number)"
+            range="1.4 ~ 2.0"
+            example="1.75"
+            desc="正文行高倍数，不带单位。留空 = 1.75。"
+          />
+          <NInput
+            v-model:value="config.theme.contentStyle.lineHeight"
+            placeholder="留空 = 1.75"
+            size="small"
+          />
+          <FieldLabel
+            label="阅读行宽"
+            name="contentStyle.measure"
+            type="string (css length)"
+            range="52ch ~ 88ch"
+            example="68ch"
+            desc="正文最大行宽，需带单位（ch / rem / px）。留空 = 68ch。"
+          />
+          <NInput
+            v-model:value="config.theme.contentStyle.measure"
+            placeholder="留空 = 68ch"
+            size="small"
+          />
         </div>
       </div>
 
@@ -2074,16 +2563,26 @@ function removeTranslation(k: string) {
       <div v-else-if="activeConfigKey === 'i18n'" class="flex flex-col gap-4">
         <ConfigCard title="语言设置">
           <div class="flex flex-col gap-3">
+            <div class="flex items-start justify-between gap-3">
+              <div class="flex min-w-0 flex-col gap-0.5">
+                <span class="text-xs font-medium text-gray-600 dark:text-gray-300">多语言总闸</span>
+                <span class="text-xs leading-relaxed text-gray-400">
+                  关闭后站点只保留默认语言（单语模式）：C 端访问其他语言前缀统一 302 到默认语言，前台隐藏语言切换器，
+                  CMS 内容仅可录入默认语言。勾选的语言会保留但不生效。
+                </span>
+              </div>
+              <NSwitch v-model:value="i18nEnabled" size="small" class="shrink-0" />
+            </div>
             <div class="flex flex-col gap-1">
               <FieldLabel
                 label="默认语言"
                 name="i18n.defaultLocale"
                 type="enum"
-                range="见下拉选项"
-                example="zh-CN"
-                desc="站点默认语言；未启用语言中不可选。"
+                range="已勾选语言之一"
+                example="en"
+                desc="站点主语言；也是单语模式下的唯一语言、内容接口回退链的兜底语言。"
               />
-              <NSelect v-model:value="config.i18n.defaultLocale" :options="localeOptions" size="small" />
+              <NSelect v-model:value="config.i18n.defaultLocale" :options="defaultLocaleOptions" size="small" />
             </div>
             <div class="flex flex-col gap-1">
               <FieldLabel
@@ -2092,9 +2591,18 @@ function removeTranslation(k: string) {
                 type="array<enum>"
                 range="至少 1 个"
                 example="['zh-CN','en-US']"
-                desc="启用的语言列表；下方下拉框切换编辑各语言翻译。"
+                desc="逐语言开关；下方下拉框切换编辑各语言翻译。总闸关闭时全部不生效。"
               />
-              <NSelect v-model:value="config.i18n.locales" :options="localeOptions" multiple size="small" />
+              <NSelect
+                v-model:value="config.i18n.locales"
+                :options="localeOptions"
+                multiple
+                size="small"
+                :disabled="!i18nEnabled"
+              />
+            </div>
+            <div class="rounded bg-gray-50 px-3 py-2 text-xs text-gray-500 dark:bg-gray-800 dark:text-gray-400">
+              当前生效语言：{{ effectiveLocaleLabels }}{{ i18nEnabled ? '' : '（总闸已关闭，仅默认语言）' }}
             </div>
           </div>
         </ConfigCard>
@@ -2200,7 +2708,121 @@ function removeTranslation(k: string) {
         </div>
       </div>
 
-      <!-- 10. 商品排序 -->
+      <!-- 商品规则 -->
+      <div v-else-if="activeConfigKey === 'productRules'" class="flex flex-col gap-3">
+        <FieldLabel
+          label="商品规则"
+          name="productAudit.<field> / products.default_sort"
+          type="boolean | string"
+          range="见各字段说明"
+          example="{ enabled: false, default_sort: 'default' }"
+          desc="商品经营规则：审核开关控制新商品是否需管理员审核后可见；默认排序控制前台商品列表排序档。"
+        />
+        <ConfigCard title="商品审核" content-padding="12px">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-sm text-gray-700 dark:text-gray-200">新商品需审核后上架</span>
+            <NSwitch v-model:value="config.productAudit.enabled" />
+          </div>
+        </ConfigCard>
+        <ConfigCard title="商品排序" content-padding="12px">
+          <div class="flex flex-col gap-2">
+            <span class="text-sm text-gray-700 dark:text-gray-200">前台商品列表默认排序</span>
+            <NSelect v-model:value="config.products.default_sort" size="small" :options="PRODUCT_SORT_OPTIONS" />
+          </div>
+        </ConfigCard>
+      </div>
+
+      <!-- 订单设置 -->
+      <div v-else-if="activeConfigKey === 'orderSettings'" class="flex flex-col gap-3">
+        <FieldLabel
+          label="订单设置"
+          name="orderSettings.<field>"
+          type="boolean | number | string"
+          range="见各字段说明"
+          example="{ autoReview: false, maxItemsPerOrder: 10 }"
+          desc="订单流程相关配置；autoReview 开启后订单自动确认，无需人工审核。"
+        />
+        <ConfigCard title="订单基础设置" content-padding="12px">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-sm text-gray-700 dark:text-gray-200">自动确认订单（免人工审核）</span>
+            <NSwitch v-model:value="config.orderSettings.autoReview" />
+          </div>
+          <div class="mt-2 flex items-center justify-between gap-2">
+            <span class="text-sm text-gray-600 dark:text-gray-300">单笔订单商品上限</span>
+            <NInputNumber v-model:value="config.orderSettings.maxItemsPerOrder" size="small" :min="1" />
+          </div>
+          <div class="mt-2 flex items-center justify-between gap-2">
+            <span class="text-sm text-gray-600 dark:text-gray-300">订单号前缀</span>
+            <NInput v-model:value="config.orderSettings.orderPrefix" size="small" placeholder="PAI" />
+          </div>
+          <div class="mt-2 flex items-center justify-between gap-2">
+            <span class="text-sm text-gray-600 dark:text-gray-300">订单有效时长（小时）</span>
+            <NInputNumber v-model:value="config.orderSettings.expiryHours" size="small" :min="1" />
+          </div>
+        </ConfigCard>
+      </div>
+
+      <!-- 购物信息（组3 经营规则） -->
+      <div v-else-if="activeConfigKey === 'shoppingInfo'" class="flex flex-col gap-3">
+        <FieldLabel
+          label="购物信息"
+          name="shoppingInfo.<field>"
+          type="boolean | number | string[]"
+          range="见各字段说明"
+          example="{ delivery: { enabled: true, handlingDays: 2 }, importFee: { enabled: false }, paymentMethods: { enabled: true } }"
+          desc="C 端商品详情页展示的购物信息：预计送达、进口费、可接受的付款方式。"
+        />
+        <ConfigCard title="预计送达" content-padding="12px">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-sm text-gray-700 dark:text-gray-200">展示预计送达信息</span>
+            <NSwitch v-model:value="config.shoppingInfo.delivery.enabled" />
+          </div>
+          <div class="mt-2 flex items-center justify-between gap-2">
+            <span class="text-sm text-gray-600 dark:text-gray-300">处理天数（handling）</span>
+            <NInputNumber v-model:value="config.shoppingInfo.delivery.handlingDays" size="small" :min="0" />
+          </div>
+          <div class="mt-2 flex items-center justify-between gap-2">
+            <span class="text-sm text-gray-600 dark:text-gray-300">运输最小天数</span>
+            <NInputNumber v-model:value="config.shoppingInfo.delivery.transitMinDays" size="small" :min="0" />
+          </div>
+          <div class="mt-2 flex items-center justify-between gap-2">
+            <span class="text-sm text-gray-600 dark:text-gray-300">运输最大天数</span>
+            <NInputNumber v-model:value="config.shoppingInfo.delivery.transitMaxDays" size="small" :min="0" />
+          </div>
+        </ConfigCard>
+        <ConfigCard title="进口费" content-padding="12px">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-sm text-gray-700 dark:text-gray-200">展示进口费信息</span>
+            <NSwitch v-model:value="config.shoppingInfo.importFee.enabled" />
+          </div>
+          <div v-if="config.shoppingInfo.importFee.enabled" class="mt-2 flex items-center justify-between gap-2">
+            <span class="text-sm text-gray-600 dark:text-gray-300">进口费金额（USD）</span>
+            <NInputNumber v-model:value="config.shoppingInfo.importFee.amount" size="small" :min="0" />
+          </div>
+          <div v-if="config.shoppingInfo.importFee.enabled" class="mt-2 flex items-center justify-between gap-2">
+            <span class="text-sm text-gray-600 dark:text-gray-300">进口费说明</span>
+            <NInput v-model:value="config.shoppingInfo.importFee.label" size="small" placeholder="Import fees included" />
+          </div>
+        </ConfigCard>
+        <ConfigCard title="付款方式" content-padding="12px">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-sm text-gray-700 dark:text-gray-200">展示付款方式</span>
+            <NSwitch v-model:value="config.shoppingInfo.paymentMethods.enabled" />
+          </div>
+          <div class="mt-2 flex flex-wrap gap-2">
+            <NCheckbox
+              v-for="m in ['card', 'paypal', 'apple_pay', 'google_pay']"
+              :key="m"
+              :checked="config.shoppingInfo.paymentMethods.methods.includes(m)"
+              @update:checked="v => togglePaymentMethod(m, v)"
+            >
+              {{ m }}
+            </NCheckbox>
+          </div>
+        </ConfigCard>
+      </div>
+
+      <!-- 12. 图片水印 -->
       <div v-else-if="activeConfigKey === 'products'" class="flex flex-col gap-3">
         <FieldLabel
           label="商品默认排序"
@@ -2219,6 +2841,7 @@ function removeTranslation(k: string) {
       </div>
 
       <!-- 11. 货币配置 -->
+
       <div v-else-if="activeConfigKey === 'currencies'" class="flex flex-col gap-2">
         <FieldLabel
           label="结算货币"
@@ -2240,6 +2863,112 @@ function removeTranslation(k: string) {
           <template #icon><SvgIcon icon="mdi:plus" /></template>
           添加货币
         </NButton>
+      </div>
+
+      <!-- 12. 图片水印 -->
+      <div v-else-if="activeConfigKey === 'watermark'" class="flex flex-col gap-3">
+        <FieldLabel
+          label="启用图片水印"
+          name="watermark.enabled"
+          type="boolean"
+          range="true | false"
+          example="true"
+          desc="开启后，admin 上传的图片资源自动叠加品牌角标水印；SVG 类型不加水印。关闭不影响已生成图片。"
+        />
+        <ConfigCard content-padding="8px 12px">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-sm text-gray-700 dark:text-gray-200">上传图片自动叠加水印</span>
+            <NSwitch v-model:value="config.watermark.enabled" />
+          </div>
+        </ConfigCard>
+        <FieldLabel
+          label="水印 Logo"
+          name="watermark.logoUrl"
+          type="string (资源 URL)"
+          example="/minio/forge/site/xxx/resources/logo.png"
+          desc="从资源库选择一张透明 PNG 作为水印源；保存时自动登记资源引用。"
+        />
+        <ConfigCard content-padding="8px 12px">
+          <div class="flex flex-col gap-2">
+            <div class="flex items-center gap-2">
+              <img
+                v-if="config.watermark.logoUrl"
+                :src="config.watermark.logoUrl"
+                alt="水印预览"
+                class="h-10 w-10 shrink-0 rounded border border-gray-200 object-contain dark:border-gray-700"
+              />
+              <span v-else class="text-xs text-gray-400">未选择水印 Logo（启用状态下需配置）</span>
+              <NButton size="small" class="ml-auto shrink-0" @click="openResourcePicker({ target: 'watermarkLogo' })">
+                选择 Logo
+              </NButton>
+              <NButton
+                v-if="config.watermark.logoUrl"
+                size="tiny"
+                quaternary
+                type="error"
+                class="shrink-0"
+                @click="config.watermark.logoUrl = ''; config.watermark.logoResourceId = ''"
+              >
+                <template #icon><SvgIcon icon="mdi:close" /></template>
+              </NButton>
+            </div>
+            <span class="text-xs text-gray-400">建议使用透明背景 PNG，将按等比例缩放叠加。</span>
+          </div>
+        </ConfigCard>
+        <FieldLabel
+          label="水印位置"
+          name="watermark.position"
+          type="string"
+          range="top-left | top-right | bottom-left | bottom-right"
+          example="bottom-right"
+          desc="Logo 叠加在图片的哪个角落。"
+        />
+        <ConfigCard content-padding="8px 12px">
+          <NSelect
+            v-model:value="config.watermark.position"
+            size="small"
+            :options="[
+              { label: '左上', value: 'top-left' },
+              { label: '右上', value: 'top-right' },
+              { label: '左下', value: 'bottom-left' },
+              { label: '右下', value: 'bottom-right' }
+            ]"
+          />
+        </ConfigCard>
+        <FieldLabel
+          label="水印透明度"
+          name="watermark.opacity"
+          type="number"
+          range="0 ~ 1"
+          example="0.35"
+          desc="Logo 透明度；0 为完全透明（不可见），1 为完全不透明。"
+        />
+        <ConfigCard content-padding="8px 12px">
+          <NSlider
+            v-model:value="config.watermark.opacity"
+            :min="0"
+            :max="1"
+            :step="0.05"
+            :format-tooltip="(v: number) => v.toFixed(2)"
+          />
+        </ConfigCard>
+        <FieldLabel
+          label="最大面积占比"
+          name="watermark.maxAreaRatio"
+          type="number"
+          range="0 ~ 1"
+          example="0.05"
+          desc="Logo 相对原图的最大面积比例（默认 5%），防止水印过大影响图片观感。"
+        />
+        <ConfigCard content-padding="8px 12px">
+          <NSlider
+            v-model:value="config.watermark.maxAreaRatio"
+            :min="0.01"
+            :max="0.2"
+            :step="0.01"
+            :format-tooltip="(v: number) => `${Math.round(v * 100)}%`"
+          />
+        </ConfigCard>
       </div>
     </template>
 

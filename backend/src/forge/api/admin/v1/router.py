@@ -38,6 +38,7 @@ def _safe_include(module_name: str, prefix: str = "", tags: list[str] | None = N
 
 # --- Auth (independent from C-end) ---
 _safe_include("auth", prefix="/auth", tags=["Admin - Auth"])
+_safe_include("ai_ops", prefix="/ai-ops", tags=["Admin - AI Ops"])
 
 # --- Dynamic Routes (role-based menu filtering) ---
 _safe_include("routes", prefix="/route", tags=["Admin - Routes"])
@@ -78,6 +79,12 @@ _safe_include("ai_probe", prefix="/ai", tags=["Admin - Probe"])
 # Model Management（多供应商模型配置与可用性测试）
 _safe_include("ai_config", prefix="/ai-config", tags=["Admin - Model Management"])
 
+# Payment Config（支付渠道启停 + 凭证，运行期生效）
+_safe_include("payment_config", prefix="/payment-config", tags=["Admin - Payment Config"])
+
+# Tax Config（税率表 + 价内含税 + 计税预览，运行期生效）
+_safe_include("tax_config", prefix="/tax-config", tags=["Admin - Tax Config"])
+
 # Users
 _safe_include("users", prefix="/users", tags=["Admin - Users"])
 
@@ -90,6 +97,9 @@ _safe_include("admin_roles", prefix="/roles", tags=["Admin - Roles"])
 
 # Site Profiles
 _safe_include("site_profile", prefix="/site-profiles", tags=["Admin - Site Profiles"])
+
+# CMS Content（轻量 CMS 内容管理）
+_safe_include("content", prefix="/content", tags=["Admin - CMS Content"])
 
 # Convenience site endpoint (site_router on site_profile module)
 try:

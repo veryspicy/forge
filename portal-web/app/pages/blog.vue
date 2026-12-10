@@ -1,10 +1,7 @@
 <script setup lang="ts">
 definePageMeta({ layout: 'default' })
-useHead({ title: 'Blog' })
+const slug = 'blog'
 </script>
 <template>
-  <div class="max-w-3xl mx-auto px-4 py-16">
-    <h1 class="text-3xl font-bold text-gray-900 mb-6">Blog</h1>
-    <div class="prose text-gray-600"><p>Coming soon.</p></div>
-  </div>
+  <ContentPage :slug="slug" fallback-title="Blog" />
 </template>

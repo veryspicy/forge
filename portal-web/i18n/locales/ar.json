@@ -56,7 +56,10 @@
     "aiTeaserDesc": "أخبر مساعدنا الذكي عن حيوانك الأليف واحصل على توصيات مخصصة فورًا.",
     "categories": "الفئات",
     "featured": "منتجات مميزة",
-    "startChat": "ابدأ الدردشة"
+    "startChat": "ابدأ الدردشة",
+    "addPet": "أضف حيوانك الأليف",
+    "heroDesc": "توصيات منتجات مدعومة بالذكاء الاصطناعي، مصممة وفق سلالة حيوانك الأليف وعمره واحتياجاته الصحية. اكتشف أفضل الطعام والألعاب والإكسسوارات.",
+    "shopNow": "تسوق الآن"
   },
   "categories": {
     "food": "طعام",
@@ -207,9 +210,29 @@
     "addToCartFailed": "تعذّر الإضافة إلى السلة، يرجى المحاولة مرة أخرى.",
     "detailsTitle": "تفاصيل المنتج",
     "trustFreeShipping": "شحن مجاني",
+    "trustFreeShippingOver": "شحن مجاني للطلبات فوق ${threshold}",
     "trustReturns": "إرجاع خلال 30 يوم",
+    "trustReturnsDays": "إرجاع خلال {days} يوم",
     "trustSecure": "دفع آمن",
-    "videoNotSupported": "متصفحك لا يدعم تشغيل الفيديو."
+    "shippingFee": "الشحن",
+    "shippingFreeOver": "شحن مجاني للطلبات فوق {amount}",
+    "shippingFlatRate": "سعر ثابت {amount}",
+    "deliveryEstimate": "التوصيل المتوقع",
+    "deliveryRange": "{from} – {to}",
+    "deliveryDays": "{count} أيام",
+    "deliveryDaysRange": "{min}–{max} أيام",
+    "returnPolicy": "الإرجاع",
+    "returnsDays": "إرجاع خلال {days} أيام",
+    "returnsAllowed": "الإرجاع متاح",
+    "buyerPaysReturnShipping": "المشتري يتحمل رسوم إرجاع الشحن",
+    "importFee": "رسوم الاستيراد",
+    "importFeeAmount": "رسوم الاستيراد: {amount}",
+    "importFeeIncluded": "رسوم الاستيراد مشمولة",
+    "paymentMethods": "طرق الدفع",
+    "paymentCard": "بطاقة",
+    "videoNotSupported": "متصفحك لا يدعم تشغيل الفيديو.",
+    "readMore": "اقرأ المزيد",
+    "showLess": "عرض أقل"
   },
   "cart": {
     "title": "سلة التسوق",
@@ -258,6 +281,8 @@
     "paymentMethod": "طريقة الدفع",
     "creditCard": "بطاقة ائتمان/خصم",
     "paypal": "باي بال",
+    "stripe": "بطاقة / Apple Pay / Google Pay (Stripe)",
+    "stripeRedirect": "سيتم تحويلك إلى صفحة الدفع الآمنة من Stripe لإتمام العملية.",
     "cardNumber": "رقم البطاقة",
     "expiryDate": "تاريخ الانتهاء",
     "cvc": "رمز التحقق",
@@ -361,7 +386,16 @@
     "trackingStatus": "الحالة",
     "noShipment": "معلومات التتبع غير متاحة بعد، يرجى التحقق لاحقًا",
     "noTrackingEvents": "لا توجد أحداث تتبع بعد",
-    "trackingUpdate": "تحديث"
+    "trackingUpdate": "تحديث",
+    "payPalRedirecting": "جارٍ التحويل إلى PayPal…",
+    "payPalCompleting": "جارٍ إتمام الدفع…",
+    "addressUpdateFailed": "فشل تحديث عنوان الشحن. يرجى المحاولة مرة أخرى.",
+    "addressUpdated": "تم تحديث عنوان الشحن",
+    "editOrder": "تعديل الطلب",
+    "editShippingAddress": "تعديل عنوان الشحن",
+    "editShippingAddressHint": "يمكن تعديل عنوان الشحن فقط قبل شحن الطلب.",
+    "saveAddress": "حفظ العنوان",
+    "savingAddress": "جارٍ الحفظ..."
   },
   "returns": {
     "title": "الإرجاع والاسترداد",
@@ -412,8 +446,24 @@
     },
     "errors": {
       "reasonRequired": "يرجى اختيار سبب",
-      "itemsRequired": "يرجى اختيار منتج واحد على الأقل"
-    }
+      "itemsRequired": "يرجى اختيار منتج واحد على الأقل",
+      "shipmentRequired": "شركة الشحن ورقم التتبع مطلوبان"
+    },
+    "carrier": "شركة الشحن",
+    "carrierPlaceholder": "مثال: DHL، USPS، SF Express",
+    "refundAfterReceive": "سيتم استرداد المبلغ بعد استلامنا للمرتجع.",
+    "refundProcessing": "استلمنا مرتجعك. يجري الآن معالجة استرداد المبلغ.",
+    "shipBackTracking": "شحنة الإرجاع",
+    "shipmentModalHint": "أدخل شركة الشحن ورقم تتبع الطرد الذي أعدته.",
+    "shipmentModalTitle": "شحنة الإرجاع",
+    "shipmentSubmitted": "تم إرسال رقم التتبع",
+    "shippedAt": "تم الشحن في",
+    "submitTracking": "إضافة رقم التتبع",
+    "trackingHint": "حروف أو أرقام أو شرطة أو شرطة سفلية أو مسافة، من 4 إلى 64 حرفًا.",
+    "trackingNumber": "رقم التتبع",
+    "trackingNumberPlaceholder": "مثال: 1234567890",
+    "trackingRequired": "يرجى إدخال رقم تتبع المرتجع لهذا الطلب.",
+    "updateTracking": "تحديث التتبع"
   },
   "chat": {
     "title": "محادثة الذكاء الاصطناعي",

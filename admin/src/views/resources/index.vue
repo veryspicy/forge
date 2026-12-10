@@ -3,6 +3,7 @@ import { h, ref, watch, onMounted, onBeforeUnmount, computed } from 'vue';
 import { useDialog, useMessage } from 'naive-ui';
 import { useRouter } from 'vue-router';
 import { resourceApi } from '@/service/api/resources';
+import ProductImageEditor from '@/components/ProductImageEditor.vue';
 import { marked } from 'marked';
 import { renderAsync } from 'docx-preview';
 import JSZip from 'jszip';
@@ -58,6 +59,8 @@ const selectedIds = ref<Set<string>>(new Set());
 const currentDetail = ref<ResourceItem | null>(null);
 const currentRefs = ref<RefInfo[]>([]);
 const renameValue = ref('');
+const urlValue = ref('');
+const urlSaving = ref(false);
 const fileInput = ref<HTMLInputElement | null>(null);
 const folderInput = ref<HTMLInputElement | null>(null);
 const dragActive = ref(false);
@@ -78,7 +81,15 @@ const uploadQueue = ref(0);
 const uploadTotal = ref(0);
 const uploadDone = ref(0);
 const previewVisible = ref(false);
+const forensicsVisible = ref(false);
+const forensicsLoading = ref(false);
+const forensicsFile = ref<File | null>(null);
+const forensicsFileInput = ref<HTMLInputElement | null>(null);
+const forensicsResult = ref<any>(null);
+const forensicsError = ref('');
 const previewUrl = ref('');
+const editorVisible = ref(false);
+const editorSaving = ref(false);
 type PreviewType = 'image' | 'video' | 'audio' | 'pdf' | 'docx' | 'md' | 'text' | 'zip' | 'other';
 const previewType = ref<PreviewType>('other');
 const previewText = ref('');
@@ -391,18 +402,14 @@ function renderTrashPurgeVNode(list: ResourceItem[]) {
         .slice(0, 5)
         .map(rf => rf.ref_label || rf.ref_type || rf.ref_id)
         .join('、');
-      return h(
-        'div',
-        { class: 'mb-1 rounded bg-orange-50 px-2 py-1 dark:bg-orange-900/20' },
-        [
-          h('span', { class: 'text-orange-600 dark:text-orange-300' }, item.name),
-          h(
-            'span',
-            { class: 'ml-1 text-gray-500 dark:text-gray-400' },
-            `（${refs.length} 处引用：${labels}${refs.length > 5 ? '…' : ''}）`
-          )
-        ]
-      );
+      return h('div', { class: 'mb-1 rounded bg-orange-50 px-2 py-1 dark:bg-orange-900/20' }, [
+        h('span', { class: 'text-orange-600 dark:text-orange-300' }, item.name),
+        h(
+          'span',
+          { class: 'ml-1 text-gray-500 dark:text-gray-400' },
+          `（${refs.length} 处引用：${labels}${refs.length > 5 ? '…' : ''}）`
+        )
+      ]);
     }),
     h(
       'div',
@@ -771,6 +778,7 @@ function toggleSelect(id: string) {
 async function selectDetail(r: ResourceItem) {
   currentDetail.value = r;
   renameValue.value = r.name;
+  urlValue.value = r.url || '';
   currentRefs.value = [];
   try {
     const res = await resourceApi.detail(r.id);
@@ -778,8 +786,29 @@ async function selectDetail(r: ResourceItem) {
     currentDetail.value = data;
     currentRefs.value = data?.refs ?? [];
     renameValue.value = data?.name ?? r.name;
+    urlValue.value = data?.url ?? r.url ?? '';
   } catch {
     currentRefs.value = [];
+  }
+}
+
+async function doUpdateUrl() {
+  if (!currentDetail.value) return;
+  const url = urlValue.value.trim();
+  if (!/^https?:\/\//.test(url)) {
+    message.warning('请输入 http/https 开头的 URL');
+    return;
+  }
+  urlSaving.value = true;
+  try {
+    await resourceApi.updateUrl(currentDetail.value.id, url);
+    message.success('URL 已更新，引用处已同步');
+    currentDetail.value.url = url;
+    await Promise.all([loadList(), loadMeta()]);
+  } catch (e: any) {
+    message.error(`更新失败: ${e?.message || e}`);
+  } finally {
+    urlSaving.value = false;
   }
 }
 
@@ -811,6 +840,84 @@ async function doRename() {
     await Promise.all([loadList(), loadMeta()]);
   } catch (e: any) {
     message.error(`重命名失败: ${e?.message || e}`);
+  }
+}
+
+/** 打开图片编辑器（仅图片资源；编辑入口已从商品详情收敛到资源管理页） */
+function openImageEditor() {
+  if (!currentDetail.value || !isPreviewableImage(currentDetail.value)) return;
+  editorVisible.value = true;
+}
+
+/** 取证验证：打开弹窗并复位状态 */
+function openForensics() {
+  forensicsFile.value = null;
+  forensicsResult.value = null;
+  forensicsError.value = '';
+  forensicsVisible.value = true;
+}
+
+function onForensicsPick(e: Event) {
+  const el = e.target as HTMLInputElement;
+  const file = el.files?.[0] ?? null;
+  forensicsFile.value = file;
+  forensicsResult.value = null;
+  forensicsError.value = '';
+}
+
+function stegoKindLabel(stego: any) {
+  if (!stego?.found) return '';
+  if (stego.kind === 'user_download') return `用户下载标记（${stego.downloaded_at || ''}）`;
+  if (stego.kind === 'site_mark') return `站点标记（${stego.site_tag || ''}）`;
+  return '未知隐写';
+}
+
+async function runForensics() {
+  if (!forensicsFile.value) return;
+  forensicsLoading.value = true;
+  forensicsError.value = '';
+  try {
+    const res: any = await resourceApi.verifyForensics(forensicsFile.value, 10);
+    const data = res?.data?.data ?? res?.data ?? res;
+    forensicsResult.value = data;
+    if (!data) message.warning('未返回报告');
+  } catch (e: any) {
+    forensicsError.value = e?.message || '验证失败';
+  } finally {
+    forensicsLoading.value = false;
+  }
+}
+
+/** 图片编辑保存：裁剪产物上传为新资源，引用商品切换，旧资源保留 */
+async function onImageEditorSave(payload: { file: File; dataUrl: string }) {
+  if (!currentDetail.value) return;
+  const rid = currentDetail.value.id;
+  editorSaving.value = true;
+  try {
+    const res = (await resourceApi.replaceImage(rid, payload.file)) as any;
+    const data = res?.data?.data ?? res?.data ?? res;
+    const meta = res?.data?.meta ?? res?.meta ?? {};
+    message.success(meta?.message || '图片已替换');
+    if (data?.id) {
+      currentDetail.value = {
+        ...currentDetail.value,
+        id: data.id,
+        url: data.url || payload.dataUrl,
+        thumb_url: data.thumb_url || data.url || payload.dataUrl,
+        name: data.name || currentDetail.value.name,
+        file_size: data.file_size ?? currentDetail.value.file_size,
+        mime: data.mime || currentDetail.value.mime,
+        object_key: data.object_key || currentDetail.value.object_key
+      };
+      renameValue.value = data.name || renameValue.value;
+      urlValue.value = data.url || '';
+    }
+    editorVisible.value = false;
+    await Promise.all([loadList(), loadMeta()]);
+  } catch (e: any) {
+    message.error(`图片编辑保存失败: ${e?.message || e}`);
+  } finally {
+    editorSaving.value = false;
   }
 }
 
@@ -948,11 +1055,7 @@ function renderRefListVNode(resourceId: string, refs: RefInfo[], dialogApi: any,
     router.push(target);
   };
   return h('div', { class: 'text-left text-xs' }, [
-    h(
-      'div',
-      { class: 'mb-1 text-gray-500 dark:text-gray-400' },
-      `该资源被以下位置引用（共 ${refs.length} 处）：`
-    ),
+    h('div', { class: 'mb-1 text-gray-500 dark:text-gray-400' }, `该资源被以下位置引用（共 ${refs.length} 处）：`),
     ...refs.map(rf => {
       const label = rf.ref_label || rf.ref_type || rf.ref_id;
       if (!REF_ROUTE_MAP[rf.ref_type]) {
@@ -1502,6 +1605,16 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
+        <!-- 更新 URL（仅外链资源 object_key 为空） -->
+        <div v-if="!currentDetail.object_key" class="mb-3">
+          <div class="mb-1 text-xs text-gray-500">URL（外链，可更新）</div>
+          <div class="flex items-center gap-1">
+            <NInput v-model:value="urlValue" size="small" placeholder="https://..." />
+            <NButton size="small" :loading="urlSaving" @click="doUpdateUrl">更新</NButton>
+          </div>
+          <div class="mt-1 text-[10px] text-gray-400">更新后引用该资源的商品图片地址将同步刷新</div>
+        </div>
+
         <!-- 元信息 -->
         <div class="mb-3 space-y-2 text-xs">
           <div class="flex justify-between">
@@ -1573,12 +1686,27 @@ onBeforeUnmount(() => {
 
         <!-- 操作 -->
         <div class="flex flex-col gap-2">
+          <NButton
+            v-if="isPreviewableImage(currentDetail)"
+            size="small"
+            secondary
+            block
+            :loading="editorSaving"
+            @click="openImageEditor"
+          >
+            <template #icon><SvgIcon icon="mdi:image-edit-outline" class="text-14px" /></template>
+            编辑图片
+          </NButton>
           <div class="flex items-center gap-2">
             <NButton size="small" type="primary" block @click="copyUrl(currentDetail.url)">
               <template #icon><SvgIcon icon="mdi:content-copy" class="text-14px" /></template>
               复制 URL
             </NButton>
           </div>
+          <NButton size="small" secondary block :loading="forensicsLoading" @click="openForensics">
+            <template #icon><SvgIcon icon="mdi:image-search" class="text-14px" /></template>
+            取证验证
+          </NButton>
           <div class="grid grid-cols-2 gap-2">
             <NButton size="small" @click="download(currentDetail)">
               <template #icon><SvgIcon icon="mdi:download" class="text-14px" /></template>
@@ -1664,6 +1792,104 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </NModal>
+
+    <NModal v-model:show="forensicsVisible" preset="card" title="取证验证" style="width: 680px">
+      <div class="mb-3 flex items-center gap-2">
+        <input
+          ref="forensicsFileInput"
+          type="file"
+          accept="image/*"
+          class="hidden"
+          @change="onForensicsPick"
+        />
+        <NButton size="small" @click="forensicsFileInput?.click()">
+          <template #icon><SvgIcon icon="mdi:file-image-outline" class="text-14px" /></template>
+          选择疑似盗图
+        </NButton>
+        <span class="truncate text-xs text-gray-500">{{ forensicsFile?.name || '未选择文件' }}</span>
+        <div class="ml-auto">
+          <NButton
+            size="small"
+            type="primary"
+            :disabled="!forensicsFile"
+            :loading="forensicsLoading"
+            @click="runForensics"
+          >
+            <template #icon><SvgIcon icon="mdi:shield-search" class="text-14px" /></template>
+            开始验证
+          </NButton>
+        </div>
+      </div>
+
+      <template v-if="forensicsResult">
+        <NAlert v-if="forensicsError" type="error" :title="forensicsError" class="mb-3" />
+        <div class="flex flex-col gap-3">
+          <div class="rounded bg-gray-50 p-3 text-xs dark:bg-gray-800">
+            <div class="flex gap-2">
+              <span class="shrink-0 text-gray-500">SHA-256</span>
+              <span class="break-all font-mono">{{ forensicsResult.input.sha256 }}</span>
+            </div>
+            <div class="mt-1 flex gap-2">
+              <span class="shrink-0 text-gray-500">pHash</span>
+              <span class="break-all font-mono">{{ forensicsResult.input.phash || '-' }}</span>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-2 rounded bg-gray-50 p-3 dark:bg-gray-800">
+            <span class="shrink-0 text-xs text-gray-500">隐写提取</span>
+            <NTag v-if="forensicsResult.stego.found" type="success" size="small">
+              {{ stegoKindLabel(forensicsResult.stego) }}
+            </NTag>
+            <span v-else class="text-xs text-gray-400">未检测到本站隐写标记</span>
+            <span v-if="forensicsResult.stego.payload" class="truncate font-mono text-xs">
+              {{ forensicsResult.stego.payload }}
+            </span>
+          </div>
+
+          <div>
+            <div class="mb-1 text-sm font-medium">相似比对（{{ forensicsResult.matches.length }} 条）</div>
+            <div v-if="!forensicsResult.matches.length" class="text-xs text-gray-400">
+              库中无相似资源（threshold=10）
+            </div>
+            <div
+              v-for="m in forensicsResult.matches"
+              :key="m.id"
+              class="mb-1 flex items-center justify-between gap-2 rounded bg-gray-50 px-2 py-1 text-xs dark:bg-gray-800"
+            >
+              <div class="flex min-w-0 items-center gap-2">
+                <span class="truncate font-medium">{{ m.name }}</span>
+                <NTag size="small" :type="m.distance <= 4 ? 'error' : 'warning'">{{ m.match_level }}</NTag>
+              </div>
+              <span class="shrink-0 text-gray-400">dist={{ m.distance }}</span>
+            </div>
+          </div>
+
+          <div>
+            <div class="mb-1 text-sm font-medium">下载日志对账（{{ forensicsResult.download_logs.length }} 条）</div>
+            <div v-if="!forensicsResult.download_logs.length" class="text-xs text-gray-400">
+              无匹配下载记录
+            </div>
+            <div
+              v-for="log in forensicsResult.download_logs"
+              :key="log.id"
+              class="mb-1 flex items-center justify-between gap-2 rounded bg-gray-50 px-2 py-1 text-xs dark:bg-gray-800"
+            >
+              <div class="flex min-w-0 items-center gap-2">
+                <span class="truncate font-medium">{{ log.user_email }}</span>
+                <span class="text-gray-400">{{ log.ip }}</span>
+              </div>
+              <span class="shrink-0 text-gray-400">{{ log.created_at?.slice(0, 19)?.replace('T', ' ') }}</span>
+            </div>
+          </div>
+        </div>
+      </template>
+    </NModal>
+
+    <ProductImageEditor
+      v-model:show="editorVisible"
+      :image-url="editorVisible && currentDetail ? currentDetail.url || '' : ''"
+      @save="onImageEditorSave"
+    />
 
     <NModal v-model:show="moveDialogVisible" preset="card" title="移动到目录" style="width: 420px">
       <NSelect

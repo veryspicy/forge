@@ -2,25 +2,52 @@ import { reactive, ref } from 'vue';
 import { defineStore } from 'pinia';
 import { get as httpGet, put as httpPut } from '@/service/api/helper';
 
-/** 站点配置项的 key 列表（按用户需求排序） */
+/** 站点配置分组（3 组：店铺基础 / 页面展示 / 经营规则） */
+export const SITE_CONFIG_GROUPS = [
+  { key: 'shop', label: '店铺基础' },
+  { key: 'display', label: '页面展示' },
+  { key: 'rules', label: '经营规则' }
+] as const;
+
+export type SiteConfigGroupKey = (typeof SITE_CONFIG_GROUPS)[number]['key'];
+
+/** 站点配置项的 key 列表（3 组 17 项，每项必须带 icon） */
 export const SITE_CONFIG_ITEMS = [
-  { key: 'brand', label: '品牌', icon: 'mdi:tag-text' },
-  { key: 'theme', label: '主题', icon: 'mdi:palette' },
-  { key: 'navigation', label: '导航', icon: 'mdi:menu' },
-  { key: 'categories', label: '分类', icon: 'mdi:shape' },
-  { key: 'footer', label: '页脚链接', icon: 'mdi:page-layout-footer' },
-  { key: 'homeHero', label: '轮播/英雄图', icon: 'mdi:view-carousel' },
-  { key: 'seo', label: 'SEO', icon: 'mdi:magnify' },
-  { key: 'i18n', label: 'i18n 多语言', icon: 'mdi:translate' },
-  { key: 'featureFlags', label: '功能开关', icon: 'mdi:toggle-switch' },
-  { key: 'products', label: '商品排序', icon: 'mdi:sort' },
-  { key: 'currencies', label: '货币', icon: 'mdi:cash' }
+  { key: 'store', label: '店铺设置', icon: 'mdi:store', group: 'shop' },
+  { key: 'legal', label: '法务信息', icon: 'mdi:gavel', group: 'shop' },
+  { key: 'brand', label: '品牌', icon: 'mdi:tag-text', group: 'shop' },
+  { key: 'currencies', label: '货币', icon: 'mdi:cash', group: 'shop' },
+  { key: 'theme', label: '主题', icon: 'mdi:palette', group: 'display' },
+  { key: 'navigation', label: '导航', icon: 'mdi:menu', group: 'display' },
+  { key: 'categories', label: '分类', icon: 'mdi:shape', group: 'display' },
+  { key: 'footer', label: '页脚链接', icon: 'mdi:page-layout-footer', group: 'display' },
+  { key: 'homeHero', label: '首页区块', icon: 'mdi:view-carousel', group: 'display' },
+  { key: 'seo', label: 'SEO', icon: 'mdi:magnify', group: 'display' },
+  { key: 'i18n', label: '多语言翻译', icon: 'mdi:translate', group: 'display' },
+  { key: 'watermark', label: '图片水印', icon: 'mdi:watermark', group: 'display' },
+  { key: 'featureFlags', label: '功能开关', icon: 'mdi:toggle-switch', group: 'rules' },
+  { key: 'products', label: '商品排序', icon: 'mdi:sort', group: 'rules' },
+  { key: 'productRules', label: '商品规则', icon: 'mdi:clipboard-clock-outline', group: 'rules' },
+  { key: 'orderSettings', label: '订单规则', icon: 'mdi:cart', group: 'rules' },
+  { key: 'shoppingInfo', label: '购物信息', icon: 'mdi:shopping-outline', group: 'rules' }
 ] as const;
 
 export type SiteConfigKey = (typeof SITE_CONFIG_ITEMS)[number]['key'];
 
 const DEFAULT_SITE_CONFIG = {
-  brand: { name: 'Forge', tagline: '', logo: { type: 'text', data: '' } },
+  // 法务信息：对外法务事实唯一数据源，CMS 法务页用 {{COMPANY_LEGAL_NAME}} 等占位符注入
+  legal: {
+    companyLegalName: '',
+    registeredAddress: '',
+    privacyEmail: '',
+    jurisdiction: '',
+    lastUpdated: '',
+    vatId: '',
+    rcsNumber: '',
+    // 按语言覆盖（可选）：{locale: {字段: 值}}，留空字段回退上面的全局值
+    byLocale: {} as Record<string, Record<string, string>>
+  },
+  brand: { name: 'Forge', tagline: '', favicon: '', logo: { type: 'text', data: '' } },
   theme: {
     preset: 'forge' as string,
     primaryColor: '#18a058',
@@ -29,7 +56,13 @@ const DEFAULT_SITE_CONFIG = {
     secondaryColor: '#f0a020',
     accentColor: '#2080f0',
     fontHeading: 'Inter',
-    fontBody: 'Inter'
+    fontBody: 'Inter',
+    // 富文本正文排版（CMS / 商品详情 / DIY 共用），空字符串 = 走前端默认值
+    contentStyle: {
+      fontSize: '',
+      lineHeight: '',
+      measure: ''
+    }
   },
   navigation: [
     { key: 'home', to: '/', labelKey: 'nav.home', label: '首页', visible: true, order: 0 },
@@ -142,6 +175,8 @@ const DEFAULT_SITE_CONFIG = {
   },
   seo: { titleTemplate: '%s | Forge', homeTitle: 'Forge - 专业宠物用品商店', description: '', metaKeywords: '' },
   i18n: {
+    // 多语言总闸：false 时站点只保留默认语言（单语模式），C 端隐藏语言切换器并 302 未生效语言前缀
+    enabled: true,
     defaultLocale: 'en',
     locales: ['en', 'zh', 'ar', 'de', 'fr'] as string[],
     // 预置默认站点配置引用的所有动态 i18n key（nav./cat./footer.），
@@ -302,6 +337,56 @@ const DEFAULT_SITE_CONFIG = {
     default_sort: 'default'
   } as { default_sort: string },
   currencies: ['USD'] as string[],
+  watermark: {
+    enabled: true,
+    logoUrl: '',
+    logoResourceId: '',
+    position: 'bottom-right',
+    opacity: 0.35,
+    maxAreaRatio: 0.05
+  } as {
+    enabled: boolean;
+    logoUrl: string;
+    logoResourceId: string;
+    position: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+    opacity: number;
+    maxAreaRatio: number;
+  },
+  trustBadges: {
+    freeShipping: { enabled: true, threshold: 50 },
+    returns: { enabled: true, days: 30 },
+    secureCheckout: { enabled: true }
+  } as {
+    freeShipping: { enabled: boolean; threshold: number };
+    returns: { enabled: boolean; days: number };
+    secureCheckout: { enabled: boolean };
+  },
+  productAudit: { enabled: false } as { enabled: boolean },
+  orderSettings: {
+    autoReview: false,
+    maxItemsPerOrder: 10,
+    orderPrefix: 'PAI',
+    expiryHours: 24
+  } as {
+    autoReview: boolean;
+    maxItemsPerOrder: number;
+    orderPrefix: string;
+    expiryHours: number;
+  },
+  shoppingInfo: {
+    delivery: { enabled: true, handlingDays: 2, transitMinDays: 5, transitMaxDays: 10 },
+    importFee: { enabled: false, amount: null as number | null, label: '' },
+    paymentMethods: { enabled: true, methods: ['card', 'paypal', 'apple_pay', 'google_pay'] }
+  } as {
+    delivery: {
+      enabled: boolean;
+      handlingDays: number;
+      transitMinDays: number;
+      transitMaxDays: number;
+    };
+    importFee: { enabled: boolean; amount: number | null; label: string };
+    paymentMethods: { enabled: boolean; methods: string[] };
+  },
   homeHero: {
     useCarousel: false,
     hero: {
@@ -491,12 +576,15 @@ export const useDiyStore = defineStore('diy-store', () => {
       siteConfig.categories.forEach((c: any, i: number) => {
         c.order = i;
         // 分类 i18n key 统一 cat. 前缀（兼容历史 footer. 开头 / 漏前缀数据）
+        // 注意 footer.petFood 应映射为 cat.food（规范翻译键），而非 cat.petFood
+        const CAT_KEY_MAP: Record<string, string> = { petFood: 'food' };
         if (c.nameKey) {
           const k = String(c.nameKey).trim().replace(/^\.+/, '');
           if (k.startsWith('cat.')) {
             c.nameKey = k;
           } else if (k.startsWith('footer.')) {
-            c.nameKey = `cat.${k.replace(/^footer\./, '')}`;
+            const suffix = k.replace(/^footer\./, '');
+            c.nameKey = `cat.${CAT_KEY_MAP[suffix] || suffix}`;
           } else {
             c.nameKey = `cat.${k}`;
           }

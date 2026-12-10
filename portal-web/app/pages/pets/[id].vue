@@ -1,7 +1,7 @@
 <template>
   <div class="pet-detail">
-    <button class="back-btn" @click="navigateTo('/pets')">
-      ← {{ $t('pets.back') }}
+    <button class="back-btn" @click="navigateTo(localePath('/pets'))">
+      <span class="inline-block rtl:-scale-x-100">←</span> {{ $t('pets.back') }}
     </button>
 
     <div v-if="loading" class="loading">{{ $t('common.loading') }}</div>
@@ -66,7 +66,7 @@
             v-for="rec in recommendations"
             :key="rec.product_id"
             class="rec-card"
-            @click="navigateTo(localePath(`/products/${rec.product_id}`))"
+            @click="navigateTo(localePath(`/products/${rec.slug || rec.product_id}`))"
           >
             <div class="rec-name">{{ rec.product_name }}</div>
             <div class="rec-reason">{{ rec.reason }}</div>
@@ -136,7 +136,7 @@ async function fetchData() {
 async function handleDelete() {
   if (confirm(t('pets.confirmDelete', { name: pet.value?.name }) as string)) {
     await deletePet(pet.value.id)
-    navigateTo('/pets')
+    navigateTo(localePath('/pets'))
   }
 }
 

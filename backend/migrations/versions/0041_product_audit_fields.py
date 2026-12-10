@@ -25,21 +25,9 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    op.execute(
-        sa.text(
-            "ALTER TABLE products ADD COLUMN IF NOT EXISTS audit_reason VARCHAR(500)"
-        )
-    )
-    op.execute(
-        sa.text(
-            "ALTER TABLE products ADD COLUMN IF NOT EXISTS audit_by VARCHAR(128)"
-        )
-    )
-    op.execute(
-        sa.text(
-            "ALTER TABLE products ADD COLUMN IF NOT EXISTS audited_at TIMESTAMP WITH TIME ZONE"
-        )
-    )
+    op.execute(sa.text("ALTER TABLE products ADD COLUMN IF NOT EXISTS audit_reason VARCHAR(500)"))
+    op.execute(sa.text("ALTER TABLE products ADD COLUMN IF NOT EXISTS audit_by VARCHAR(128)"))
+    op.execute(sa.text("ALTER TABLE products ADD COLUMN IF NOT EXISTS audited_at TIMESTAMP WITH TIME ZONE"))
 
 
 def downgrade() -> None:

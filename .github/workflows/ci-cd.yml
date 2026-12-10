@@ -64,11 +64,17 @@ jobs:
         run: |
           cd backend
           uv run ruff check src/
+
+      - name: Run format check
+        run: |
+          cd backend
+          uv run ruff format --check src/
       
       - name: Run type check
         run: |
           cd backend
-          uv run mypy src/
+          # 全量检查（含根级脚本与 scripts/），避免根级死代码逃过 CI 检查
+          uv run mypy .
       
       - name: Run tests
         run: |

@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from forge.api.errors import APIError, ErrorCode
+from forge.application.services import tax_service
 from forge.infrastructure.persistence.models import ORMOrder, ORMOrderItem, ORMProduct, ORMShipment, ORMUser
 
 
@@ -320,7 +321,6 @@ _DELETABLE_STATUSES = {"delivered", "cancelled"}
 _EDITABLE_SHIPPING_STATUSES = {"pending", "confirmed", "processing"}
 # Admin review flow guard (stored statuses are lowercase)
 _ADMIN_REVIEWABLE_STATUSES = {"confirmed"}
-_FREE_SHIPPING_THRESHOLD = 50
 _FLAT_SHIPPING = 5
 _DEFAULT_CURRENCY = "USD"
 # 履约模式（PLAN-DUAL-FULFILLMENT）：self=自采购（占本地库存）；dropship=一件代发（不占本地库存）
@@ -432,6 +432,10 @@ def _order_to_dict(order: ORMOrder) -> dict[str, object]:
         "user_id": str(order.user_id),
         "subtotal": float(order.subtotal),
         "tax": float(order.tax),
+        "tax_rate": float(order.tax_rate) if order.tax_rate is not None else 0.0,
+        "tax_name": order.tax_name or "",
+        "tax_jurisdiction": order.tax_jurisdiction or "",
+        "tax_inclusive": bool(order.tax_inclusive),
         "shipping_cost": float(order.shipping_cost),
         "discount": float(order.discount),
         "total": float(order.total),
@@ -598,8 +602,11 @@ class SQLAlchemyCustomerOrderRepository:
         lines: list[dict[str, object]],
         shipping_address: dict[str, object] | None,
         payment_method: str | None = None,
+        free_shipping_threshold: Decimal | None = None,
     ) -> ORMOrder:
         """Create an order with server-side price snapshots and inventory deduction.
+
+        free_shipping_threshold: 店铺级免邮阈值（app_settings.trust_badges）；None 表示免邮关闭。
 
         Raises:
             APIError: PRODUCT_UNAVAILABLE / INSUFFICIENT_STOCK / ORDER_EMPTY on validation failure.
@@ -640,6 +647,7 @@ class SQLAlchemyCustomerOrderRepository:
         now = SQLAlchemyCustomerOrderRepository._now()
         order_number = SQLAlchemyCustomerOrderRepository._generate_order_number()
         subtotal = Decimal("0")
+        tax_basis: list[dict[str, Any]] = []
         order = ORMOrder(
             id=uuid4(),
             order_number=order_number,
@@ -682,15 +690,43 @@ class SQLAlchemyCustomerOrderRepository:
             )
             db.add(item)
             items.append(item)
-            subtotal += unit_price * quantity
+            line_subtotal = unit_price * quantity
+            subtotal += line_subtotal
+            tax_basis.append({"category": product.category, "amount": line_subtotal})
             # 只有自采购行扣减本地库存；代发行不扣
             if item_mode != _FULFILLMENT_DROPSHIP and product.inventory is not None:
                 product.inventory = cast(Any, product.inventory - quantity)
 
-        shipping_cost = Decimal("0") if subtotal > _FREE_SHIPPING_THRESHOLD else Decimal(str(_FLAT_SHIPPING))
+        # 免邮判定：None 表示免邮关闭；阈值有效且小计超过阈值才免邮（与 cart.py 保持一致）
+        shipping_cost = (
+            Decimal("0")
+            if free_shipping_threshold is not None
+            and free_shipping_threshold > 0
+            and subtotal > free_shipping_threshold
+            else Decimal(str(_FLAT_SHIPPING))
+        )
+
+        # 计税（A 方案静态税率表）：按收货地址辖区 + 行类目逐行命中税率，结果落订单快照
+        address = shipping_address or {}
+        country = str(address.get("country") or address.get("country_code") or "")
+        region = str(address.get("state") or address.get("region") or address.get("province") or "")
+        tax_lines = [(line.get("category"), cast(Decimal, line["amount"])) for line in tax_basis]
+        tax_result = await tax_service.calculate_tax(
+            db, country=country, region=region, lines=tax_lines, shipping=shipping_cost
+        )
+
         order.subtotal = cast(Any, subtotal)
         order.shipping_cost = cast(Any, shipping_cost)
-        order.total = cast(Any, subtotal + shipping_cost)
+        order.tax = cast(Any, tax_result.tax_amount)
+        order.tax_rate = cast(Any, tax_result.rate)
+        order.tax_name = cast(Any, tax_result.name)
+        order.tax_jurisdiction = cast(Any, tax_result.jurisdiction or None)
+        order.tax_inclusive = cast(Any, tax_result.inclusive)
+        # 价内含税：税额已包含在售价中，不再叠加到总额
+        order.total = cast(
+            Any,
+            subtotal + shipping_cost if tax_result.inclusive else subtotal + shipping_cost + tax_result.tax_amount,
+        )
         await db.flush()
         return order
 
@@ -719,6 +755,8 @@ class SQLAlchemyCustomerOrderRepository:
         order: ORMOrder,
         payment_method: str,
         payment_intent_id: str | None = None,
+        payment_transaction_id: str | None = None,
+        payment_channel_meta: dict[str, Any] | None = None,
     ) -> ORMOrder:
         """Mark an order paid and move pending -> confirmed (industry: paid=confirmed).
 
@@ -737,6 +775,10 @@ class SQLAlchemyCustomerOrderRepository:
         order.payment_method = cast(Any, payment_method)
         if payment_intent_id:
             order.payment_intent_id = cast(Any, payment_intent_id)
+        if payment_transaction_id:
+            order.payment_transaction_id = cast(Any, payment_transaction_id)
+        if payment_channel_meta is not None:
+            order.payment_channel_meta = cast(Any, payment_channel_meta)
         order.paid_at = cast(Any, now)
         order.confirmed_at = cast(Any, now)
         order.updated_at = cast(Any, now)

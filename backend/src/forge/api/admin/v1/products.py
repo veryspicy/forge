@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import csv
 import io
 import uuid
@@ -22,6 +21,7 @@ from fastapi import (
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from forge.api.admin.v1.resources import register_external_url
 from forge.api.errors import APIError, ErrorCode, FieldError
 from forge.application.services.product_service import (
     VALID_STATUSES,
@@ -37,6 +37,7 @@ from forge.infrastructure.persistence.repositories.product_repo import (
 from forge.infrastructure.persistence.repositories.site_profile_repo import (
     SQLAlchemySiteProfileRepository,
 )
+from forge.infrastructure.services.image_compression_service import compress_image
 from forge.infrastructure.services.minio_service import MinioService, get_minio_service
 from forge.main.dependencies import get_db
 from forge.main.rbac import require_permission
@@ -231,9 +232,11 @@ def _clean_payload(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def _serialize_image(image: dict[str, Any]) -> dict[str, Any]:
+    from forge.infrastructure.services.url_signer import sign_url
+
     data = {
         "key": image.get("key", ""),
-        "url": image.get("url", ""),
+        "url": sign_url(str(image.get("url", ""))),
         "sort": image.get("sort", 0),
         "is_main": bool(image.get("is_main", False)),
         "alt": image.get("alt", ""),
@@ -245,9 +248,10 @@ def _serialize_image(image: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
-def _serialize_product(product: ORMProduct) -> dict[str, Any]:
+async def _serialize_product(db: AsyncSession, product: ORMProduct) -> dict[str, Any]:
     data: dict[str, Any] = product.to_dict()
-    data["images"] = [_serialize_image(i) for i in (product.images or [])]  # type: ignore[union-attr]
+    images = await ProductService.resolve_image_resources(db, list(product.images or []))
+    data["images"] = [_serialize_image(i) for i in images]
     return data
 
 
@@ -291,7 +295,7 @@ async def create_product(
 
     await db.commit()
     await db.refresh(product)
-    return {"data": _serialize_product(product)}
+    return {"data": await _serialize_product(db, product)}
 
 
 # ---------------------------------------------------------------------------
@@ -322,6 +326,7 @@ async def list_products(
         status=status,
         sort_by=sort_by,
     )
+    await ProductService.resolve_products_images(db, result["items"])
     result["items"] = [_normalize_images_in_dict(p) for p in result["items"]]
     return result
 
@@ -355,8 +360,23 @@ EXPORT_COLUMNS = [
     "fulfillment_mode",
     "supplier_id",
     "supplier_sku",
+    "images",
 ]
 REQUIRED_IMPORT_COLUMNS = ("sku", "name", "category", "price")
+
+
+def _image_urls(images: Any) -> list[str]:
+    """从商品 images 结构中提取 http(s) URL（用于导出与导入回填）。"""
+    if not isinstance(images, list):
+        return []
+    urls: list[str] = []
+    for img in images:
+        if not isinstance(img, dict):
+            continue
+        url = str(img.get("url") or "").strip()
+        if url:
+            urls.append(url)
+    return urls
 
 
 def _join_list(values: Any) -> str:
@@ -473,6 +493,59 @@ def _parse_product_row(raw: dict[str, str]) -> tuple[dict[str, Any], list[str]]:
     return data, errors
 
 
+def _parse_image_urls(raw: dict[str, str]) -> tuple[list[str], list[str]]:
+    """解析 images 列（`|` 分隔的 http(s) 图片 URL），返回 (urls, errors)。"""
+    errors: list[str] = []
+    urls: list[str] = []
+    for candidate in _split_list(raw.get("images")):
+        url = candidate.strip()
+        if not url or url in urls:
+            continue
+        if not (url.startswith("http://") or url.startswith("https://")):
+            errors.append(f"图片 URL 必须以 http/https 开头：{url}")
+            continue
+        urls.append(url)
+    return urls, errors
+
+
+async def _register_image_urls(
+    db: AsyncSession,
+    admin: dict[str, Any],
+    urls: list[str],
+    sku: str,
+    name: str = "",
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """把外链图片登记为资源并构造商品 images 结构（首图为主图），返回 (images, errors)。"""
+    images: list[dict[str, Any]] = []
+    errors: list[str] = []
+    # 上架校验要求主图 alt 非空（LCP/无障碍/SEO），此处以商品名兜底
+    alt = (name or sku).strip()
+    for idx, url in enumerate(urls):
+        try:
+            res = await register_external_url(
+                db,
+                admin,
+                url,
+                name=f"{sku}-{idx + 1}",
+                file_type="image",
+                directory="products",
+            )
+        except HTTPException as exc:
+            errors.append(f"图片登记失败（{url}）：{exc.detail}")
+            continue
+        images.append(
+            {
+                "key": str(res.id),
+                "url": res.url,
+                "resource_id": str(res.id),
+                "sort": idx,
+                "is_main": idx == 0,
+                "alt": alt,
+            }
+        )
+    return images, errors
+
+
 @router.get("/export")
 async def export_products(
     admin: dict[str, Any] = Depends(require_permission("products", "view")),
@@ -482,11 +555,12 @@ async def export_products(
         raise HTTPException(status_code=401, detail="未登录")
 
     products = await SQLAlchemyProductRepository.list_all(db)
+    # images 在库中只存 resource_id 引用，导出前需 join 资源表补出 url，保证「导出→改→导入」往返无损
+    rows = await ProductService.resolve_products_images(db, [p.to_dict() for p in products])
     buffer = io.StringIO()
     writer = csv.DictWriter(buffer, fieldnames=EXPORT_COLUMNS, extrasaction="ignore")
     writer.writeheader()
-    for product in products:
-        data = product.to_dict()
+    for data in rows:
         writer.writerow(
             {
                 "sku": data.get("sku", ""),
@@ -501,7 +575,10 @@ async def export_products(
                 "tags": _join_list(data.get("tags")),
                 "breed_groups": _join_list(data.get("breed_groups")),
                 "region_availability": _join_list(data.get("region_availability")),
+                "fulfillment_mode": data.get("fulfillment_mode") or "self",
+                "supplier_id": data.get("supplier_id") or "",
                 "supplier_sku": data.get("supplier_sku") or "",
+                "images": _join_list(_image_urls(data.get("images"))),
             }
         )
     content = "\ufeff" + buffer.getvalue()
@@ -554,6 +631,8 @@ async def import_products(
             continue  # 跳过空行
         data, row_errors = _parse_product_row(raw)
         sku = str(data.get("sku") or "").strip()
+        image_urls, image_errors = _parse_image_urls(raw)
+        row_errors.extend(image_errors)
         if row_errors:
             errors.append({"row": idx, "sku": sku, "error": "; ".join(row_errors)})
             continue
@@ -562,17 +641,34 @@ async def import_products(
             continue
         seen_skus.add(sku)
 
+        # images 列为空时不触达既有图片，避免「没填图片的 CSV」误清空商品图片
+        if image_urls:
+            images, image_errors = await _register_image_urls(db, admin, image_urls, sku, str(data.get("name") or ""))
+            if image_errors:
+                errors.append({"row": idx, "sku": sku, "error": "; ".join(image_errors)})
+                continue
+            data["images"] = images
+
         try:
+            if "images" in data:
+                data["images"] = ProductService.normalize_images(data["images"])
             existing = await SQLAlchemyProductRepository.get_by_sku(db, sku)
             if existing is None:
+                # 新建兜底：inventory 缺省 0、cost 缺省等于 price（保本），避免 CSV 省略列时
+                # 撞上 products.cost/inventory 的 NOT NULL 约束直接 500；更新时一律不动既有值
+                data.setdefault("inventory", 0)
+                data.setdefault("cost", data.get("price"))
                 await ProductService.create_product(db, data)
                 created += 1
             else:
                 update_data = {k: v for k, v in data.items() if k != "sku"}
                 await ProductService.update_product(db, existing, update_data)
                 updated += 1
-        except (ProductSkuConflictError, ProductValidationError) as exc:
+        except ProductSkuConflictError as exc:
             errors.append({"row": idx, "sku": sku, "error": str(exc)})
+        except ProductValidationError as exc:
+            detail = "; ".join(f"{field}: {message}" for field, message in exc.errors.items()) or str(exc)
+            errors.append({"row": idx, "sku": sku, "error": detail, "fields": exc.errors})
 
     await db.commit()
     return {
@@ -595,7 +691,7 @@ async def get_product(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     product = await _get_product_or_404(db, product_id)
-    data = _serialize_product(product)
+    data = await _serialize_product(db, product)
     variants = await SQLAlchemyProductRepository.list_variants(db, int(product.id))
     data["variants"] = [v.to_dict() for v in variants]
     return {"data": data}
@@ -639,7 +735,7 @@ async def update_product(
 
     await db.commit()
     await db.refresh(product)
-    return {"data": _serialize_product(product)}
+    return {"data": await _serialize_product(db, product)}
 
 
 # ---------------------------------------------------------------------------
@@ -712,7 +808,7 @@ async def set_product_status(
 
     await db.commit()
     await db.refresh(product)
-    return {"data": _serialize_product(product)}
+    return {"data": await _serialize_product(db, product)}
 
 
 # ---------------------------------------------------------------------------
@@ -767,7 +863,7 @@ async def audit_product(
 
     await db.commit()
     await db.refresh(product)
-    return {"data": _serialize_product(product)}
+    return {"data": await _serialize_product(db, product)}
 
 
 # ---------------------------------------------------------------------------
@@ -799,9 +895,21 @@ async def upload_product_image(
         "image/png": ".png",
         "image/webp": ".webp",
     }[mime]
+
+    # 视觉无损压缩（JPEG/PNG → WebP）降存储；WebP 已是压缩格式、无收益时保持原图
+    upload_data = content
+    upload_mime = mime
+    upload_ext = ext
+    if mime != "image/webp":
+        compressed = compress_image(content, mime, ext)
+        if compressed is not None:
+            upload_data = compressed.data
+            upload_mime = compressed.mime
+            upload_ext = compressed.ext
+
     site_id = await _active_site_id(db)
-    image_key = f"site/{site_id}/products/{product.id}/{uuid.uuid4().hex}{ext}"
-    url = minio.upload_object(content, image_key, content_type=mime)
+    image_key = f"site/{site_id}/products/{product.id}/{uuid.uuid4().hex}{upload_ext}"
+    url = minio.upload_object(upload_data, image_key, content_type=upload_mime)
 
     # 登记资源表，供资源管理页可见与统一管理
     bucket = getattr(minio, "_bucket", "") or ""
@@ -811,21 +919,17 @@ async def upload_product_image(
         object_key=image_key,
         url=url,
         file_type="image",
-        mime=mime,
-        file_size=len(content),
-        name=(file.filename or f"{uuid.uuid4().hex}{ext}").strip(),
+        mime=upload_mime,
+        file_size=len(upload_data),
+        name=(file.filename or f"{uuid.uuid4().hex}{upload_ext}").strip(),
         directory=f"products/{product.id}",
     )
     db.add(resource)
     await db.flush()
 
     image = {
-        "key": image_key,
-        "url": url,
-        "sort": 0,
-        "is_main": False,
-        "alt": alt,
         "resource_id": str(resource.id),
+        "alt": alt,
     }
     try:
         product = await ProductService.add_image(db, product, image, is_main=is_main, alt=alt)
@@ -834,7 +938,7 @@ async def upload_product_image(
 
     await db.commit()
     await db.refresh(product)
-    return {"data": _serialize_product(product)}
+    return {"data": await _serialize_product(db, product)}
 
 
 # ---------------------------------------------------------------------------
@@ -846,7 +950,6 @@ async def delete_product_image(
     key: str,
     admin: dict[str, Any] = Depends(require_permission("products", "edit")),
     db: AsyncSession = Depends(get_db),
-    minio: MinioService = Depends(get_minio_service),
 ) -> dict[str, Any]:
     if not admin:
         raise HTTPException(status_code=401, detail="未登录")
@@ -857,13 +960,10 @@ async def delete_product_image(
     except ProductValidationError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from None
 
-    # 删除 MinIO 对象（失败不阻塞 DB 更新）
-    with contextlib.suppress(Exception):
-        minio.remove_object(key)
-
+    # 只解除引用，不物理删除 MinIO 对象：图片归资源表统一管理（真相源）
     await db.commit()
     await db.refresh(product)
-    return {"data": _serialize_product(product)}
+    return {"data": await _serialize_product(db, product)}
 
 
 # ---------------------------------------------------------------------------
@@ -887,7 +987,7 @@ async def update_product_images(
 
     await db.commit()
     await db.refresh(product)
-    return {"data": _serialize_product(product)}
+    return {"data": await _serialize_product(db, product)}
 
 
 # ---------------------------------------------------------------------------

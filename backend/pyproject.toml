@@ -32,10 +32,10 @@ dependencies = [
     "prometheus-client>=0.21.0",
     "redis>=5.2.0",
     "numpy>=2.1.0",
-    "mcp>=1.0.0,<2.0.0",
+    "mcp>=1.30.0,<2.0.0",
     "sse-starlette>=2.0.0",
     "minio>=7.2.0",
-    "pillow>=10.4.0",
+    "pillow>=13.0.0",
     "casbin>=1.40.0",
     "casbin-fastapi-decorator>=1.1.0",
     "casbin-sqlalchemy-adapter>=0.6.0",
@@ -81,6 +81,8 @@ warn_return_any = true
 warn_unused_configs = true
 explicit_package_bases = true
 mypy_path = "src"
+# 与 CI 口径对齐：CI 只校验 src/，tests/ 的类型标注属技术债另行收敛
+exclude = ["^tests/"]
 plugins = ["pydantic.mypy", "sqlalchemy.ext.mypy.plugin"]
 
 [[tool.mypy.overrides]]
@@ -96,7 +98,11 @@ testpaths = ["tests"]
 
 [tool.uv]
 # 传递依赖安全下限：修复 langgraph-sdk CVE-2026-104873 / multidict CVE-2026-104874
+# filelock >=4.3.0：修复 30 项 CVE-2026-144xxx（4.2.4 及以下受影响）
 constraint-dependencies = [
     "langgraph-sdk>=0.4.4",
     "multidict>=6.9.1",
+    "aiohttp>=3.14.4",
+    "certifi>=2026.10.19",
+    "filelock>=4.3.0",
 ]

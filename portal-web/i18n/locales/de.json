@@ -56,7 +56,10 @@
     "aiTeaserDesc": "Erzählen Sie unserem KI-Assistenten von Ihrem Haustier und erhalten Sie sofort personalisierte Produktempfehlungen.",
     "categories": "Kategorien",
     "featured": "Empfohlene Produkte",
-    "startChat": "Chat starten"
+    "startChat": "Chat starten",
+    "addPet": "Haustier hinzufügen",
+    "heroDesc": "KI-gestützte Produktempfehlungen, abgestimmt auf Rasse, Alter und Gesundheitsbedürfnisse Ihres Haustiers. Entdecken Sie das beste Futter, Spielzeug und Zubehör.",
+    "shopNow": "Jetzt einkaufen"
   },
   "categories": {
     "food": "Futter",
@@ -207,9 +210,29 @@
     "addToCartFailed": "Hinzufügen zum Warenkorb fehlgeschlagen, bitte erneut versuchen.",
     "detailsTitle": "Produktdetails",
     "trustFreeShipping": "Kostenloser Versand",
+    "trustFreeShippingOver": "Kostenloser Versand ab ${threshold}",
     "trustReturns": "30 Tage Rückgabe",
+    "trustReturnsDays": "{days} Tage Rückgabe",
     "trustSecure": "Sicherer Checkout",
-    "videoNotSupported": "Ihr Browser unterstützt keine Video-Wiedergabe."
+    "shippingFee": "Versand",
+    "shippingFreeOver": "Kostenloser Versand ab {amount}",
+    "shippingFlatRate": "Pauschal {amount}",
+    "deliveryEstimate": "Voraussichtliche Lieferung",
+    "deliveryRange": "{from} – {to}",
+    "deliveryDays": "{count} Tage",
+    "deliveryDaysRange": "{min}–{max} Tage",
+    "returnPolicy": "Rücksendungen",
+    "returnsDays": "{days} Tage Rückgaberecht",
+    "returnsAllowed": "Rücksendung möglich",
+    "buyerPaysReturnShipping": "Käufer trägt Rücksendekosten",
+    "importFee": "Einfuhrgebühren",
+    "importFeeAmount": "Einfuhrgebühren: {amount}",
+    "importFeeIncluded": "Einfuhrgebühren enthalten",
+    "paymentMethods": "Zahlungsmethoden",
+    "paymentCard": "Karte",
+    "videoNotSupported": "Ihr Browser unterstützt keine Video-Wiedergabe.",
+    "readMore": "Mehr anzeigen",
+    "showLess": "Weniger anzeigen"
   },
   "cart": {
     "title": "Warenkorb",
@@ -258,6 +281,8 @@
     "paymentMethod": "Zahlungsmethode",
     "creditCard": "Kredit-/Debitkarte",
     "paypal": "PayPal",
+    "stripe": "Karte / Apple Pay / Google Pay (Stripe)",
+    "stripeRedirect": "Sie werden zur sicheren Stripe-Kasse weitergeleitet.",
     "cardNumber": "Kartennummer",
     "expiryDate": "Ablaufdatum",
     "cvc": "CVC",
@@ -361,7 +386,16 @@
     "trackingStatus": "Status",
     "noShipment": "Versandinformationen noch nicht verfügbar, bitte später erneut prüfen",
     "noTrackingEvents": "Noch keine Sendungsereignisse",
-    "trackingUpdate": "Aktualisierung"
+    "trackingUpdate": "Aktualisierung",
+    "payPalRedirecting": "Weiterleitung zu PayPal…",
+    "payPalCompleting": "Zahlung wird abgeschlossen…",
+    "addressUpdateFailed": "Lieferadresse konnte nicht aktualisiert werden. Bitte versuchen Sie es erneut.",
+    "addressUpdated": "Lieferadresse aktualisiert",
+    "editOrder": "Bestellung bearbeiten",
+    "editShippingAddress": "Lieferadresse bearbeiten",
+    "editShippingAddressHint": "Die Lieferadresse kann nur vor dem Versand der Bestellung geändert werden.",
+    "saveAddress": "Adresse speichern",
+    "savingAddress": "Wird gespeichert..."
   },
   "returns": {
     "title": "Retouren & Erstattungen",
@@ -412,8 +446,24 @@
     },
     "errors": {
       "reasonRequired": "Bitte einen Grund auswählen",
-      "itemsRequired": "Bitte mindestens einen Artikel auswählen"
-    }
+      "itemsRequired": "Bitte mindestens einen Artikel auswählen",
+      "shipmentRequired": "Versanddienstleister und Sendungsnummer sind erforderlich"
+    },
+    "carrier": "Versanddienstleister",
+    "carrierPlaceholder": "z. B. DHL, USPS, SF Express",
+    "refundAfterReceive": "Die Erstattung erfolgt, sobald wir Ihre Rücksendung erhalten haben.",
+    "refundProcessing": "Wir haben Ihre Rücksendung erhalten. Ihre Erstattung wird bearbeitet.",
+    "shipBackTracking": "Rücksendung",
+    "shipmentModalHint": "Geben Sie Versanddienstleister und Sendungsnummer des zurückgesandten Pakets ein.",
+    "shipmentModalTitle": "Rücksendung",
+    "shipmentSubmitted": "Sendungsnummer übermittelt",
+    "shippedAt": "Versandt am",
+    "submitTracking": "Sendungsnummer hinzufügen",
+    "trackingHint": "Buchstaben, Ziffern, Bindestrich, Unterstrich oder Leerzeichen, 4-64 Zeichen.",
+    "trackingNumber": "Sendungsnummer",
+    "trackingNumberPlaceholder": "z. B. 1234567890",
+    "trackingRequired": "Bitte laden Sie für diese Anfrage die Rücksende-Sendungsnummer hoch.",
+    "updateTracking": "Sendungsnummer aktualisieren"
   },
   "chat": {
     "title": "KI-Chat",

@@ -1,18 +1,40 @@
 ﻿// Forge — API composable
 import { useAuthStore } from "~/stores/auth";
 
+/** 支付渠道能力（GET /orders/payment-channels） */
+export interface PaymentChannelInfo {
+  channel: string
+  flow: string // redirect | popup | qr | client_token | mock
+  supports_refund: boolean
+  supported_currencies: string[]
+  available: boolean
+}
+
 export function useApi() {
   const API_BASE = useRuntimeConfig().public.apiBase;
+  // SSR 阶段 apiBase 是相对路径（/api/v1），原生 $fetch 在 Node 端无法解析；
+  // useRequestFetch 会把请求转投内部 Nitro 路由并透传 Cookie，保证服务端预取可用
+  const requestFetch = (import.meta.server ? useRequestFetch() : $fetch) as typeof $fetch;
 
   function getAuthHeaders(): Record<string, string> {
     const token = useAuthStore().token;
     return token ? { Authorization: `Bearer ${token}` } : {};
   }
 
+  /** 游客标识：AI 会话按访客归并，登录后由后端认领到账号 */
+  function getGuestHeaders(): Record<string, string> {
+    const guestKey = useGuestKey();
+    return guestKey ? { "X-Guest-Key": guestKey } : {};
+  }
+
   async function authFetch<T = any>(url: string, opts: any = {}): Promise<T> {
-    const headers = { ...getAuthHeaders(), ...(opts.headers || {}) };
+    const headers = {
+      ...getAuthHeaders(),
+      ...(url.includes("/ai/") ? getGuestHeaders() : {}),
+      ...(opts.headers || {}),
+    };
     try {
-      return (await $fetch(url, { ...opts, headers })) as T;
+      return (await requestFetch(url, { ...opts, headers })) as T;
     } catch (err: any) {
       const status = err?.response?.status;
       // 会话失效（401/403）：清除 token 并回登录页，避免流程卡死
@@ -90,6 +112,12 @@ export function useApi() {
     return authFetch(`${API_BASE}/pets/${petId}/recommendations`);
   };
 
+  // CMS Content（按 slug 拉取已发布内容页；未发布/不存在时抛 404，由页面降级为 Coming soon）
+  // locale 用于按语言获取独立内容（en/zh），缺省 en
+  const fetchContent = async (slug: string, locale: string = 'en') => {
+    return authFetch(`${API_BASE}/content/${slug}?locale=${encodeURIComponent(locale)}`);
+  };
+
   const updatePet = async (id: string, data: any) => {
     return authFetch(`${API_BASE}/pets/${id}`, {
       method: "PATCH",
@@ -117,6 +145,27 @@ export function useApi() {
 
   const payOrder = async (orderNumber: string, data: { payment_method: string; card?: Record<string, string> }) => {
     return authFetch(`${API_BASE}/orders/${orderNumber}/pay`, {
+      method: "POST",
+      body: data,
+    });
+  };
+
+  // 多渠道支付（P0）：站点启用的支付渠道（含可用性与 flow），供结账/支付弹窗渲染
+  const fetchPaymentChannels = async (): Promise<{ channels: PaymentChannelInfo[] }> => {
+    return (await authFetch(`${API_BASE}/orders/payment-channels`)) as { channels: PaymentChannelInfo[] };
+  };
+
+  // 多渠道支付（P0）：创建支付会话（mock/paypal/stripe 等渠道）
+  const createPaymentSession = async (orderNumber: string, data: { channel: string; return_url?: string; cancel_url?: string }) => {
+    return authFetch(`${API_BASE}/orders/${orderNumber}/payment-session`, {
+      method: "POST",
+      body: data,
+    });
+  };
+
+  // 多渠道支付（P0）：服务端捕获/确认支付
+  const capturePayment = async (orderNumber: string, data: { session_id: string; card?: Record<string, string> }) => {
+    return authFetch(`${API_BASE}/orders/${orderNumber}/payment-capture`, {
       method: "POST",
       body: data,
     });
@@ -186,6 +235,10 @@ export function useApi() {
     return authFetch(`${API_BASE}/ai/conversations`);
   };
 
+  const fetchConversation = async (id: string) => {
+    return authFetch(`${API_BASE}/ai/conversations/${id}`);
+  };
+
   const deleteConversation = async (id: string) => {
     return authFetch(`${API_BASE}/ai/conversations/${id}`, {
       method: "DELETE",
@@ -193,16 +246,22 @@ export function useApi() {
   };
 
   // Cart
-  const fetchCart = async (): Promise<{
+  const fetchCart = async (params?: { country?: string; region?: string }): Promise<{
     items: Array<{
       id: string; user_id: string; product_id: string;
       name: string; price: number; quantity: number;
       image: string; subtotal: number;
     }>;
     item_count: number; subtotal: number; tax: number;
-    shipping: number; total: number;
+    tax_rate?: number; tax_name?: string; tax_label?: string;
+    tax_jurisdiction?: string; tax_inclusive?: boolean;
+    shipping_cost?: number; shipping: number; total: number;
   }> => {
-    return authFetch(`${API_BASE}/cart/items`) as any;
+    const qs = new URLSearchParams();
+    if (params?.country) qs.set("country", params.country);
+    if (params?.region) qs.set("region", params.region);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return authFetch(`${API_BASE}/cart/items${suffix}`) as any;
   };
 
   const addToCart = async (data: {
@@ -290,6 +349,9 @@ export function useApi() {
     fetchOrderDetail,
     cancelOrder,
     payOrder,
+    createPaymentSession,
+    capturePayment,
+    fetchPaymentChannels,
     confirmReceipt,
     updateShippingAddress,
     deleteOrder,
@@ -303,7 +365,9 @@ export function useApi() {
     aiChat,
     fetchRecommendations,
     fetchPetRecommendations,
+    fetchContent,
     fetchConversations,
+    fetchConversation,
     deleteConversation,
     fetchCart,
     addToCart,

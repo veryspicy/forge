@@ -210,9 +210,29 @@
     "addToCartFailed": "加入购物车失败，请重试。",
     "detailsTitle": "商品详情",
     "trustFreeShipping": "免运费",
+    "trustFreeShippingOver": "满 ${threshold} 免运费",
     "trustReturns": "30 天退换",
+    "trustReturnsDays": "{days} 天退换",
     "trustSecure": "安全支付",
-    "videoNotSupported": "您的浏览器不支持视频播放。"
+    "shippingFee": "运费",
+    "shippingFreeOver": "订单满 {amount} 免运费",
+    "shippingFlatRate": "运费 {amount}",
+    "deliveryEstimate": "预计送达",
+    "deliveryRange": "{from} – {to}",
+    "deliveryDays": "{count} 天",
+    "deliveryDaysRange": "{min}–{max} 天",
+    "returnPolicy": "退换货",
+    "returnsDays": "{days} 天退换",
+    "returnsAllowed": "支持退换",
+    "buyerPaysReturnShipping": "买家承担退货运费",
+    "importFee": "进口费",
+    "importFeeAmount": "进口费：{amount}",
+    "importFeeIncluded": "含进口费",
+    "paymentMethods": "付款方式",
+    "paymentCard": "银行卡",
+    "videoNotSupported": "您的浏览器不支持视频播放。",
+    "readMore": "查看更多",
+    "showLess": "收起"
   },
   "cart": {
     "title": "购物车",
@@ -261,6 +281,8 @@
     "paymentMethod": "支付方式",
     "creditCard": "信用卡/借记卡",
     "paypal": "PayPal",
+    "stripe": "信用卡 / Apple Pay / Google Pay（Stripe）",
+    "stripeRedirect": "将跳转到 Stripe 安全收银台完成支付。",
     "cardNumber": "卡号",
     "expiryDate": "有效期",
     "cvc": "CVC",
@@ -371,7 +393,9 @@
     "trackingStatus": "状态",
     "noShipment": "物流信息暂未更新，请稍后查看",
     "noTrackingEvents": "暂无物流动态",
-    "trackingUpdate": "更新"
+    "trackingUpdate": "更新",
+    "payPalRedirecting": "正在跳转 PayPal…",
+    "payPalCompleting": "正在完成支付…"
   },
   "returns": {
     "title": "退货与退款",
@@ -467,7 +491,10 @@
     "noPets": "暂无宠物 — 请先创建一个宠物档案",
     "petContextHint": "AI 将使用此宠物的档案进行个性化推荐",
     "recommendations": "推荐商品",
-    "selectPet": "聊天对象："
+    "selectPet": "聊天对象：",
+    "history": "历史会话",
+    "noHistory": "暂无历史会话",
+    "close": "关闭"
   },
   "auth": {
     "signIn": "登录",

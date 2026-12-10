@@ -40,13 +40,20 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "theme": {
         "preset": "forge",
-        "primaryColor": "#18a058",
-        "primaryLight": "#36ad6a",
-        "primaryDark": "#0c7a43",
-        "secondaryColor": "#f0a020",
-        "accentColor": "#2080f0",
-        "fontHeading": "Inter",
-        "fontBody": "Inter",
+        "primaryColor": "#1C1917",
+        "primaryLight": "#292524",
+        "primaryDark": "#0C0A09",
+        "secondaryColor": "#A16207",
+        "accentColor": "#A16207",
+        "fontHeading": "Cormorant",
+        "fontBody": "Montserrat",
+        # 富文本正文排版（CMS 内容页 / 商品详情 / DIY 富文本共用 .prose-forge 变量）
+        # 留空 = 走主站默认（17px / 1.75 / 68ch），填值则覆盖：允许带单位，如 "18px" / "1.8" / "72ch"
+        "contentStyle": {
+            "fontSize": "",
+            "lineHeight": "",
+            "measure": "",
+        },
     },
     "navigation": [
         {"key": "home", "to": "/", "labelKey": "nav.home", "label": "首页", "visible": True, "order": 0},
@@ -65,7 +72,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "categories": [
         {
             "slug": "cat-food",
-            "nameKey": "footer.petFood",
+            "nameKey": "cat.food",
             "name": "宠物食品",
             "icon": "🍖",
             "image": "",
@@ -74,7 +81,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         },
         {
             "slug": "toys",
-            "nameKey": "footer.toys",
+            "nameKey": "cat.toys",
             "name": "玩具",
             "icon": "🎾",
             "image": "",
@@ -83,7 +90,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         },
         {
             "slug": "health-wellness",
-            "nameKey": "footer.healthWellness",
+            "nameKey": "cat.healthWellness",
             "name": "健康护理",
             "icon": "💊",
             "image": "",
@@ -92,7 +99,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         },
         {
             "slug": "accessories",
-            "nameKey": "footer.accessories",
+            "nameKey": "cat.accessories",
             "name": "配件",
             "icon": "🎀",
             "image": "",
@@ -124,7 +131,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
                     {
                         "labelKey": "footer.petFood",
                         "label": "宠物食品",
-                        "to": "/products?category=pet-food",
+                        "to": "/products?category=cat-food",
                         "visible": True,
                     },
                     {"labelKey": "footer.toys", "label": "玩具", "to": "/products?category=toys", "visible": True},
@@ -195,6 +202,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "metaDescription": "",
     },
     "i18n": {
+        # 多语言总闸：false 时站点只保留 defaultLocale 一种生效语言（其余语言的内容/路由一律不可达）
+        "enabled": True,
         "defaultLocale": "en",
         "locales": ["en", "zh", "ar", "de", "fr"],
         "translations": {
@@ -224,6 +233,54 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "products": {
         "default_sort": "default",
+    },
+    "watermark": {
+        "enabled": True,
+        "logoUrl": "",
+        "logoResourceId": "",
+        "position": "bottom-right",
+        "opacity": 0.35,
+        "maxAreaRatio": 0.05,
+    },
+    # 店铺级信任标识（迁移自 admin app_settings trust_badges）
+    "trustBadges": {
+        "freeShipping": {"enabled": True, "threshold": 50},
+        "returns": {"enabled": True, "days": 30},
+        "secureCheckout": {"enabled": True},
+    },
+    # 购物信息（组3 经营规则）：预计送达/进口费/付款方式，C 端详情页消费
+    "shoppingInfo": {
+        "delivery": {"enabled": True, "handlingDays": 2, "transitMinDays": 5, "transitMaxDays": 10},
+        "importFee": {"enabled": False, "amount": None, "label": ""},
+        "paymentMethods": {"enabled": True, "methods": ["card", "paypal", "apple_pay", "google_pay"]},
+    },
+    # 法务信息（组1 店铺基础）：对外法务事实的唯一数据源。
+    # CMS 法务页正文使用 {{COMPANY_LEGAL_NAME}} 等占位符，渲染时由此块注入
+    # （见 forge.application.services.legal_placeholder_service）。
+    # 默认全空 = 尚未配置；空值占位符会让对应内容页视为未就绪（不对外展示）。
+    "legal": {
+        "companyLegalName": "",
+        "registeredAddress": "",
+        "privacyEmail": "",
+        "jurisdiction": "",
+        "lastUpdated": "",
+        "vatId": "",
+        "rcsNumber": "",
+        # 按语言覆盖（可选）：{locale: {字段: 值}}，留空字段回退上面的全局值。
+        # 用于占位符处于语法内嵌位置、直填全局值会语病的字段（典型 {{JURISDICTION}}：
+        # de 需 “der Volksrepublik China”、fr 需 “la République populaire de Chine”）。
+        "byLocale": {},
+    },
+    # 商品审核开关（迁移自 admin app_settings product_audit_enabled，默认关闭）
+    "productAudit": {
+        "enabled": False,
+    },
+    # 订单设置（迁移自 admin app_settings order_settings）
+    "orderSettings": {
+        "autoReview": False,
+        "maxItemsPerOrder": 10,
+        "orderPrefix": "PAI",
+        "expiryHours": 24,
     },
     "currencies": ["USD"],
     "regions": [],
@@ -316,6 +373,28 @@ def _normalize_aliases(payload: dict[str, object]) -> dict[str, object]:
         footer.setdefault("newsletter", True)
         footer.setdefault("columns", list(DEFAULT_CONFIG["footer"]["columns"]))
 
+    # categories nameKey: canonicalise to cat.* (admin editor + C-side i18n
+    # rely on cat.*; legacy rows may carry footer.* or a bare slug).
+    # NOTE: footer.petFood maps to cat.food (NOT cat.petFood) - the canonical
+    # translation key for the pet-food category is cat.food.
+    cat_key_map = {"petFood": "food"}
+    cats = payload.get("categories")
+    if isinstance(cats, list):
+        for ci, c in enumerate(cats):
+            if isinstance(c, dict):
+                c.setdefault("order", ci)
+                c.setdefault("visible", True)
+                nk = c.get("nameKey")
+                if isinstance(nk, str):
+                    nk = nk.strip().lstrip(".")
+                    if nk.startswith("cat."):
+                        c["nameKey"] = nk
+                    elif nk.startswith("footer."):
+                        suffix = nk[len("footer.") :]
+                        c["nameKey"] = f"cat.{cat_key_map.get(suffix, suffix)}"
+                    elif nk:
+                        c["nameKey"] = f"cat.{nk}"
+
     # homeHero.hero legacy i18n keys: home.* -> hero.* (canonical)
     home_hero = payload.get("homeHero") or {}
     hero_cfg = home_hero.get("hero")  # type: ignore[attr-defined]
@@ -338,15 +417,72 @@ def _normalize_aliases(payload: dict[str, object]) -> dict[str, object]:
     return payload
 
 
+def _fix_mojibake(value: str) -> str:
+    """Iteratively undo UTF-8 bytes that were misread as Latin-1.
+
+    Mojibake like "å® ç‰©" arises when UTF-8 bytes are decoded as
+    Latin-1 (each byte becomes one char) and then re-encoded as UTF-8.
+    We reverse it: encode to Latin-1 bytes then decode as UTF-8, repeated
+    until a fixed point. Normal UTF-8 text (CJK / Arabic / accented Latin)
+    cannot be encoded to Latin-1, so it is never touched.
+    """
+    import unicodedata
+
+    candidate = value
+    for _ in range(8):
+        try:
+            fixed = candidate.encode("latin-1").decode("utf-8")
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            break
+        if fixed == candidate:
+            break
+        # Reject when the "repaired" text contains control chars (C0/C1):
+        # a strong signal the round-trip was accidental, not real mojibake.
+        if any(unicodedata.category(ch) == "Cc" for ch in fixed):
+            break
+        candidate = fixed
+    return candidate
+
+
+def sanitize_config_mojibake(value: Any) -> Any:
+    """Recursively repair UTF-8-as-Latin-1 mojibake inside config strings.
+
+    Applied on every save so corrupted text never enters the DB again,
+    regardless of which client wrote it.
+    """
+    if isinstance(value, str):
+        return _fix_mojibake(value)
+    if isinstance(value, dict):
+        return {k: sanitize_config_mojibake(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [sanitize_config_mojibake(v) for v in value]
+    return value
+
+
 def merge_for_save(user_payload_config: dict[str, object]) -> dict[str, object]:
     """Given Admin PUT payload.config, produce final dict to persist in DB.
 
     1. Normalise legacy aliases (snake_case -> camelCase)
-    2. Deep-merge into canonical DEFAULT_CONFIG
-    3. Return final camelCase dict to store as profile.config JSONB
+    2. Repair any UTF-8-as-Latin-1 mojibake so garbage never persists
+    3. Deep-merge into canonical DEFAULT_CONFIG
+    4. Return final camelCase dict to store as profile.config JSONB
     """
     normalized = _normalize_aliases(dict(user_payload_config or {}))
+    normalized = sanitize_config_mojibake(normalized)
     return deep_merge(DEFAULT_CONFIG, normalized)
+
+
+def _strip_legacy_keys(merged: dict[str, object]) -> dict[str, object]:
+    """Remove keys that no longer have a canonical home (pure cleanup).
+
+    ``orderSettings.defaultCurrency`` was removed in the 3-group refactor
+    (it duplicated ``currencies[0]`` and had no backend consumer). Old rows
+    may still carry it, so strip it from every response.
+    """
+    order = merged.get("orderSettings")
+    if isinstance(order, dict):
+        order.pop("defaultCurrency", None)
+    return merged
 
 
 def merge_for_response(stored_config: dict[str, object] | None) -> dict[str, object]:
@@ -355,4 +491,45 @@ def merge_for_response(stored_config: dict[str, object] | None) -> dict[str, obj
     Guarantees every canonical key exists with a sensible default.
     """
     merged = deep_merge(DEFAULT_CONFIG, stored_config or {})
-    return _normalize_aliases(merged)
+    return _strip_legacy_keys(_normalize_aliases(merged))
+
+
+# ---------------------------------------------------------------------------
+# Signed-URL hygiene for site config (P3)
+# ---------------------------------------------------------------------------
+# Upload responses carry exp/sig query so the editor can preview immediately,
+# but storing them would bake an expiring signature into the DB. We therefore
+# strip signatures on save and re-sign on read so stored values never expire.
+_PROTECTED_PREFIXES = ("/minio/", "/uploads/")
+
+
+def _strip_signature_url(value: str) -> str:
+    from urllib.parse import urlsplit
+
+    return urlsplit(value).path
+
+
+def strip_signature_urls(value: Any) -> Any:
+    """Recursively drop exp/sig query from protected media URLs (save side)."""
+    if isinstance(value, str):
+        return _strip_signature_url(value) if value.startswith(_PROTECTED_PREFIXES) else value
+    if isinstance(value, dict):
+        return {k: strip_signature_urls(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [strip_signature_urls(v) for v in value]
+    return value
+
+
+def sign_config_urls(value: Any) -> Any:
+    """Recursively append fresh exp/sig to protected media URLs (read side)."""
+    if isinstance(value, str):
+        if value.startswith(_PROTECTED_PREFIXES):
+            from forge.infrastructure.services.url_signer import sign_url
+
+            return sign_url(value)
+        return value
+    if isinstance(value, dict):
+        return {k: sign_config_urls(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [sign_config_urls(v) for v in value]
+    return value

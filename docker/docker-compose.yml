@@ -21,6 +21,7 @@ x-common-vars: &common-vars
   MINIO_ACCESS_KEY: minioadmin
   MINIO_SECRET_KEY: minioadmin
   MINIO_SECURE: "false"
+  MINIO_SIGNED_URL_SECRET: ${MINIO_SIGNED_URL_SECRET:-dev-sign-secret-change-in-production}
   ROCKETMQ_PROXY: http://rocketmq-proxy:8081
   OPENAI_API_KEY: ${OPENAI_API_KEY:-sk-placeholder}
   JWT_SECRET_KEY: dev-secret-key-change-in-production
@@ -44,9 +45,23 @@ services:
       - "5433:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
+    # 停机韧性（rootless podman / WSL2 环境必须）：
+    # 默认 stop 流程为 SIGTERM → 10s 后 SIGKILL。postgres:16 对 SIGTERM 走
+    # smart shutdown（等所有客户端断开），backend 长连接会让它一直等到超时被
+    # SIGKILL，等于掉电式中断，日志即 "database system was not properly shut
+    # down; automatic recovery in progress" + "invalid record length ... got 0"。
+    # 改为 SIGINT 触发 fast shutdown：立即断开客户端、写完 checkpoint 后退出。
+    stop_signal: SIGINT
+    stop_grace_period: 120s
+    # checkpoint 由默认 5min 缩短到 60s，把崩溃恢复需要重放的 WAL 尾部窗口
+    # 压到最小，降低 "invalid record length" 命中概率。
     command: >
       postgres
       -c max_connections=200
+      -c checkpoint_timeout=60s
+    # 默认 64MB shared memory 在并行查询 / 大事务下会退化为磁盘临时文件，
+    # 放大 WSL 虚拟盘 I/O 抖动，进而增加 checkpoint 写盘被中断的风险。
+    shm_size: 1gb
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 10s
@@ -72,8 +87,13 @@ services:
       retries: 5
 
   # ===== 对象存储 =====
+  # 镜像源说明：Docker Hub 自 2025-10 起停止分发 minio/minio，任何 Docker Hub
+  # 代理均无法回源。必须使用 ghcr.io/imagegenius/minio:latest（本地已验证可拉取）。
+  # DNS 通路：compose 服务名 minio 自动注册为 forge 网络别名，backend 内
+  # MINIO_ENDPOINT=minio:9000 即可解析；禁止在容器 /etc/hosts 写死 IP
+  # （podman restart 会重置 /etc/hosts）。详见 docs/INFRA-BASELINE.md §MinIO。
   minio:
-    image: minio/minio:latest
+    image: ghcr.io/imagegenius/minio:latest
     container_name: forge-minio
     restart: unless-stopped
     networks:
@@ -83,12 +103,17 @@ services:
       - "9003:9001"
     environment:
       MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    # entrypoint 策略（2026-10-30 实测修正）：该镜像 s6 入口 /init 硬编码
+    # `minio server /config`（数据目录为 /config，且不读 MINIO_OPTS），若按默认
+    # 入口启动，数据不会落到卷 /data。必须显式绕过 s6，与已验证的手动 run 稳定态
+    # （Entrypoint=minio, Cmd=server /data）保持一致。
+    entrypoint: ["minio"]
+    command: ["server", "/data", "--console-address", ":9001"]
     volumes:
       - minio-data:/data
-    command: server /data --console-address ":9001"
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9000/minio/health/live || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -98,6 +123,14 @@ services:
     image: apache/rocketmq:5.3.1
     container_name: forge-namesrv
     restart: unless-stopped
+    # RocketMQ 启动链是 sh mqnamesrv -> sh runserver.sh -> java（非 exec），
+    # 信号无法从 PID 1 传到 JVM；不注入 init 时 SIGTERM 无人处理，停机只能吃满
+    # 超时后被 SIGKILL（退出码 137）。注入 podman-init 作为 PID 1 转发信号，
+    # 实测 2s 内以 SIGTERM(143) 自然退出。
+    init: true
+    # 注：podman-compose 1.6.0 不会把 stop_grace_period 转成 podman stop --time，
+    # 本机实际超时由 scripts/dev-down.ps1 显式传入；此处保留取值表达意图并兼容 docker compose。
+    stop_grace_period: 30s
     networks:
       - forge
     ports:
@@ -113,6 +146,10 @@ services:
     image: apache/rocketmq:5.3.1
     container_name: forge-broker
     restart: unless-stopped
+    # 同 namesrv：sh mqbroker -> sh runbroker.sh -> java，非 exec 链，需 init 转发信号，
+    # 否则停机被 SIGKILL(137)，commitlog/consumequeue 来不及落盘。
+    init: true
+    stop_grace_period: 120s
     networks:
       - forge
     ports:
@@ -134,6 +171,10 @@ services:
     image: forge-backend:latest
     container_name: forge-backend
     restart: unless-stopped
+    # 给 lifespan shutdown 的 engine.dispose() 预留时间，避免 SIGTERM 后
+    # 立即 SIGKILL 导致连接池未经关闭就被强杀（残留连接会让 postgres 报
+    # signal 13: Broken pipe）。
+    stop_grace_period: 30s
     networks:
       - forge
     ports:
@@ -142,6 +183,16 @@ services:
       <<: *common-vars
       TZ: Asia/Shanghai
       AI_SERVICE_URL: http://ai-service:8001
+      # PayPal sandbox 凭证（值来自 docker/.env，不入库，见 DEV-RULES §13.4）
+      PAYPAL_CLIENT_ID: ${PAYPAL_CLIENT_ID:-}
+      PAYPAL_CLIENT_SECRET: ${PAYPAL_CLIENT_SECRET:-}
+      PAYPAL_MODE: ${PAYPAL_MODE:-sandbox}
+      PAYPAL_WEBHOOK_ID: ${PAYPAL_WEBHOOK_ID:-}
+      # Stripe 凭证（sk_test_/sk_live_ 与 whsec_，值来自 docker/.env，不入库）
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      STRIPE_API_BASE: ${STRIPE_API_BASE:-https://api.stripe.com}
+      FORGE_PAYMENT_ENABLED_CHANNELS: ${FORGE_PAYMENT_ENABLED_CHANNELS:-stripe,paypal,mock}
     volumes:
       - ../backend/src:/app/src  # 热重载
       - ../backend/uploads:/app/uploads  # 本地降级图片持久化，容器重建不丢
@@ -188,6 +239,8 @@ services:
   # ===== 门户前端 =====
   portal-web:
     image: forge-portal-web:latest
+    build:
+      context: ../portal-web
     container_name: forge-portal-web
     restart: unless-stopped
     networks:
@@ -204,6 +257,7 @@ services:
     volumes:
       - ../portal-web/app:/app/app      # 热重载
       - ../portal-web/i18n:/app/i18n    # i18n 单一来源热重载（locale JSON 改动免重建镜像）
+      - ../portal-web/nuxt.config.ts:/app/nuxt.config.ts  # 配置同步进容器（改动免重建镜像）
     depends_on:
       backend:
         condition: service_healthy

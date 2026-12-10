@@ -52,6 +52,10 @@ __all__ = [
     "ORMResource",
     "ORMResourceRef",
     "ORMAppSetting",
+    "ORMAIConversation",
+    "ORMAIMessage",
+    "ORMAIUsageDaily",
+    "ORMAIHandoffRequest",
 ]
 
 
@@ -711,6 +715,11 @@ class ORMOrder(Base):
     user_id = Column(UUID(as_uuid=True), nullable=False)
     subtotal = Column(Numeric(12, 2), nullable=False)
     tax = Column(Numeric(12, 2), nullable=False)
+    # 税费快照：下单时的税率/税名/辖区，后续调税率不影响历史订单
+    tax_rate = Column(Numeric(6, 4), nullable=True)
+    tax_name = Column(String(100), nullable=True)
+    tax_jurisdiction = Column(String(20), nullable=True)
+    tax_inclusive = Column(Boolean, nullable=False, default=False, server_default="false")
     shipping_cost = Column(Numeric(12, 2), nullable=False)
     discount = Column(Numeric(12, 2), nullable=False)
     total = Column(Numeric(12, 2), nullable=False)
@@ -719,6 +728,9 @@ class ORMOrder(Base):
     payment_method = Column(String(50), nullable=True)
     payment_status = Column(String(20), nullable=False, server_default="unpaid")
     payment_intent_id = Column(String(500), nullable=True)
+    # 多渠道支付适配器（P0 框架）：渠道侧捕获流水号（PayPal capture id / Stripe charge id ...）与渠道扩展元数据
+    payment_transaction_id = Column(String(500), nullable=True)
+    payment_channel_meta = Column(JSONB, nullable=True)
     paid_at = Column(DateTime(timezone=False), nullable=True)
     confirmed_at = Column(DateTime(timezone=False), nullable=True)
     shipped_at = Column(DateTime(timezone=False), nullable=True)
@@ -876,6 +888,7 @@ class ORMResource(Base):
     mime = Column(String(128), nullable=False, default="")
     file_size = Column(Integer, nullable=False, default=0)
     sha256 = Column(String(64), nullable=True)
+    phash = Column(String(64), nullable=True, index=True)
     name = Column(String(255), nullable=False, default="")
     directory = Column(String(255), nullable=False, default="")
     created_by = Column(UUID(as_uuid=True), nullable=True)
@@ -914,6 +927,21 @@ class ORMResourceRef(Base):
     ref_type = Column(String(64), nullable=False, default="")
     ref_id = Column(String(128), nullable=False, default="")
     ref_label = Column(String(255), nullable=False, default="")
+    created_at = Column(DateTime(timezone=False), nullable=False, server_default="now()")
+
+
+class ORMResourceDownloadLog(Base):
+    """资源下载日志表 - 原图下载溯源（隐写 payload 与下载人/时间对账，P4）。"""
+
+    __tablename__ = "resource_download_log"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default="gen_random_uuid()")
+    resource_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    user_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    user_email = Column(String(255), nullable=False, default="")
+    ip = Column(String(64), nullable=False, default="")
+    user_agent = Column(String(512), nullable=False, default="")
+    payload = Column(String(255), nullable=False, default="")
     created_at = Column(DateTime(timezone=False), nullable=False, server_default="now()")
 
 
@@ -1095,4 +1123,177 @@ class ORMAppSetting(Base):
             "value": self.value,
             "updated_by": self.updated_by,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
+class ORMContent(Base):
+    """CMS 内容表（轻量 CMS：slug 驱动的内容页渲染，独立于 site_profile）。"""
+
+    __tablename__ = "content"
+    __table_args__ = (UniqueConstraint("slug", "locale", name="uq_content_slug_locale"),)
+
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default="gen_random_uuid()")
+    slug = Column(String(128), nullable=False)
+    locale = Column(String(16), nullable=False, default="en", server_default="en")
+    title = Column(String(255), nullable=False)
+    body = Column(Text, nullable=False, default="")
+    seo_title = Column(String(255), nullable=True)
+    seo_description = Column(String(500), nullable=True)
+    status = Column(String(16), nullable=False, default="draft", server_default="draft")
+    published_at = Column(DateTime(timezone=False), nullable=True)
+    created_at = Column(DateTime(timezone=False), nullable=False, server_default="now()")
+    updated_at = Column(DateTime(timezone=False), nullable=False, server_default="now()")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": str(self.id),
+            "slug": self.slug,
+            "locale": self.locale,
+            "title": self.title,
+            "body": self.body or "",
+            "seo_title": self.seo_title,
+            "seo_description": self.seo_description,
+            "status": self.status or "draft",
+            "published_at": self.published_at.isoformat() if self.published_at else None,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
+class ORMAIConversation(Base):
+    """AI 客服会话（C 端）。
+
+    - user_id：登录用户的 users.id；游客会话为空，用 guest_key 归并
+    - last_message / title：会话列表展示用摘要
+    - provider_id：本会话最近一次命中的 AI 供应商（便于运营排查）
+    """
+
+    __tablename__ = "ai_conversations"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default="gen_random_uuid()")
+    user_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    guest_key = Column(String(128), nullable=True, index=True)
+    title = Column(String(200), nullable=False, default="", server_default="")
+    pet_id = Column(UUID(as_uuid=True), nullable=True)
+    last_message = Column(Text, nullable=False, default="", server_default="")
+    message_count = Column(Integer, nullable=False, default=0, server_default="0")
+    provider_id = Column(String(64), nullable=True)
+    created_at = Column(DateTime(timezone=False), nullable=False, server_default="now()")
+    updated_at = Column(DateTime(timezone=False), nullable=False, server_default="now()")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": str(self.id),
+            "title": self.title or "",
+            "last_message": self.last_message or "",
+            "message_count": int(self.message_count or 0),
+            "provider_id": self.provider_id,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
+class ORMAIMessage(Base):
+    """AI 客服消息明细（用户提问 / AI 回复 / 系统降级提示）。"""
+
+    __tablename__ = "ai_messages"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default="gen_random_uuid()")
+    conversation_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("ai_conversations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    role = Column(String(16), nullable=False)
+    content = Column(Text, nullable=False, default="", server_default="")
+    provider_id = Column(String(64), nullable=True)
+    provider_name = Column(String(100), nullable=True)
+    model = Column(String(120), nullable=True)
+    tokens_in = Column(Integer, nullable=False, default=0, server_default="0")
+    tokens_out = Column(Integer, nullable=False, default=0, server_default="0")
+    latency_ms = Column(Integer, nullable=False, default=0, server_default="0")
+    status = Column(String(16), nullable=False, default="ok", server_default="ok")
+    recommendations = Column(JSONB, nullable=False, default=list)
+    created_at = Column(DateTime(timezone=False), nullable=False, server_default="now()")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": str(self.id),
+            "role": self.role,
+            "content": self.content or "",
+            "provider_id": self.provider_id,
+            "provider_name": self.provider_name,
+            "model": self.model,
+            "status": self.status,
+            "recommendations": self.recommendations or [],
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class ORMAIUsageDaily(Base):
+    """供应商每日额度用量（额度治理 / 负载均衡依据）。
+
+    - provider_id：供应商 id（聚合供应商记到供应商层级，不细分上游）
+    - usage_date：YYYY-MM-DD（本地自然日，按 UTC+8 业务日归集）
+    - requests / tokens / failures：当日累计调用次数、token 消耗、失败次数
+    - quota_hits：因额度耗尽被跳过的次数（运营观察额度配置是否偏紧）
+    """
+
+    __tablename__ = "ai_usage_daily"
+    __table_args__ = (UniqueConstraint("provider_id", "usage_date", name="uq_ai_usage_daily_provider_date"),)
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    provider_id = Column(String(64), nullable=False, index=True)
+    usage_date = Column(String(10), nullable=False, index=True)
+    requests = Column(Integer, nullable=False, default=0, server_default="0")
+    tokens = Column(Integer, nullable=False, default=0, server_default="0")
+    failures = Column(Integer, nullable=False, default=0, server_default="0")
+    quota_hits = Column(Integer, nullable=False, default=0, server_default="0")
+    last_error = Column(Text, nullable=True)
+    updated_at = Column(DateTime(timezone=False), nullable=False, server_default="now()")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "provider_id": self.provider_id,
+            "usage_date": self.usage_date,
+            "requests": int(self.requests or 0),
+            "tokens": int(self.tokens or 0),
+            "failures": int(self.failures or 0),
+            "quota_hits": int(self.quota_hits or 0),
+            "last_error": self.last_error,
+        }
+
+
+class ORMAIHandoffRequest(Base):
+    """AI 客服转人工工单：所有 AI 供应商额度耗尽 / 全部失败时落库。"""
+
+    __tablename__ = "ai_handoff_requests"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default="gen_random_uuid()")
+    conversation_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    user_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    guest_key = Column(String(128), nullable=True)
+    message = Column(Text, nullable=False, default="", server_default="")
+    reason = Column(String(32), nullable=False, default="quota_exhausted", server_default="quota_exhausted")
+    detail = Column(Text, nullable=True)
+    status = Column(String(16), nullable=False, default="pending", server_default="pending")
+    handled_by = Column(String(128), nullable=True)
+    handled_at = Column(DateTime(timezone=False), nullable=True)
+    note = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=False), nullable=False, server_default="now()")
+    updated_at = Column(DateTime(timezone=False), nullable=False, server_default="now()")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": str(self.id),
+            "conversation_id": str(self.conversation_id) if self.conversation_id else None,
+            "message": self.message or "",
+            "reason": self.reason,
+            "detail": self.detail,
+            "status": self.status,
+            "handled_by": self.handled_by,
+            "handled_at": self.handled_at.isoformat() if self.handled_at else None,
+            "note": self.note,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
         }

@@ -60,7 +60,7 @@
 **执行步骤**：
 
 1. 功能分支开发完成、提交前质量门槛（§13）通过后，先 `git push origin <branch>` 推送功能分支，创建指向 dev 的 Pull Request（workflow 已配置 `pull_request` 触发，PR 即触发完整 CI）
-2. Marvis 主动关注 CI 状态：通过 GitHub Actions API 查询对应 run 与 job（无 gh CLI 时用 `git credential fill` 取 PAT，调 `/repos/{owner}/{repo}/actions/runs` 与 `/actions/jobs/{id}/logs`）
+2. Marvis 主动关注 CI 状态：通过 GitHub Actions API 查询对应 run 与 job。**优先使用 gh CLI**（本机已配置可用，见 §1.6）：`gh api repos/{owner}/{repo}/actions/runs` 与 `gh api repos/{owner}/{repo}/actions/jobs/{id}/logs`；仅当 gh 不可用（未安装/未登录/代理未生效）时，才降级用 `git credential fill` 取 PAT 调同一批接口
 3. CI 健康（对应 run 为 success）→ 才允许合并：本地 `git merge --no-ff <branch>` 到 dev 并 push origin dev
 4. CI 不健康 → 禁止合并：先读失败 job 日志定位根因，修复后重新提交并推送触发新一轮 CI，循环直至健康，禁止带病合入
 5. push origin dev 后仍必须关注最终 CI run：push 会对合并后完整代码再跑一遍，若失败按同流程在 dev 上切修复分支处理（§1.1），禁止放任 dev 处于 CI 红态
@@ -92,6 +92,37 @@
 4. 修改 `scripts/` 下脚本本身：先 PowerShell Parser 语法预检（`[System.Management.Automation.Language.Parser]::ParseFile`），提交信息按 Conventional Commits（`chore(scripts): ...`）
 5. 脚本报告统一写 `temp/`，禁止提交；脚本文本保持 ASCII，规避 PowerShell 5.1 无 BOM UTF-8 解析乱码
 6. **merge-dev.ps1 已知坑（2026-10-12 固化）**：PowerShell 5.1 下命令链输出截断可导致 checkout/merge 静默未生效而脚本报成功（踩坑：feature/product-variant-attr-translations 合入 dev，commit 662487d）。脚本已内置两项强制校验——合并后 `git branch --no-merged dev` 不含目标分支、push 后 fetch 比对 dev 与 origin/dev `rev-parse` 一致，任一失败即 exit 1 并提示手动分步处理；人工分步合并时同样必须执行这两项校验，禁止跳过校验仅凭 push 成功/无输出判定合并完成
+
+### 1.6 gh CLI 工具基线（强制可用，2026-10-27 固化）
+
+> **背景**：本机已安装 GitHub CLI 并完成登录，代理已永久配置。此后涉及 GitHub 仓库操作（查询 CI、创建/查看 PR、读仓库信息）**优先使用 gh CLI**，替代"git credential fill 取 PAT"与"走 browser-agent 开 PR"等旧路径。
+
+**工具基线**：
+
+- **安装路径**：`C:\Program Files\GitHub CLI\gh.exe`（若当前终端 PATH 未含，用完整路径调用）
+- **代理端口必须动态读取，禁止写死**：v2rayN/xray 的本地入站端口在原端口被占用时会自动漂移，任何硬编码端口（10808 / 10809 / 10911 / 11133 等）迟早失效，表现为 git/gh 报 `Failed to connect to github.com:443 over proxy 127.0.0.1`。唯一权威来源是 v2rayN 配置文件 `<v2rayN>\guiConfigs\guiNConfig.json` 的 `.inbound[0].localPort`，生成的运行时配置 `binConfigs\config.json` 中该入站协议为 `mixed`，即同一端口同时提供 HTTP 与 SOCKS 代理，故 `http://127.0.0.1:<port>` 与 `socks5://127.0.0.1:<port>` 均可用。
+- **取端口统一走脚本**：`powershell -ExecutionPolicy Bypass -File scripts/get-proxy-port.ps1`（自动定位 guiNConfig.json、读端口、校验端口是否有监听、打印 env/git 两种用法）；`-Quiet` 只输出端口号供脚本调用；`-Apply -RepoPath <repo>` 把当前端口写回该仓库的 `http.proxy` / `https.proxy`。端口未监听时脚本给 Warning，说明是「v2rayN 核心未启动/绑定失败」而非端口写错，禁止此时反复改端口猜。
+- **当前终端注入**：`$env:HTTPS_PROXY` / `$env:HTTP_PROXY = http://127.0.0.1:<port>`，`$env:NO_PROXY="localhost,127.0.0.1,::1"`。用户级环境变量里的历史端口可能已过期，**不得默认其有效**，以脚本读取值为准。
+- **注意**：`guiConfigs\guiNConfig.json` 中 `inbound[0].protocol` 显示为 `socks`，但运行时配置为 `mixed`，不要据此判定「只能走 SOCKS」而改用 socks5 协议绕路。
+- **登录状态**：`gh auth login` 设备码流程已完成，账号 veryspicy（keyring），token scopes 含 `repo` / `workflow`，可用 `gh auth status` 验证
+- **关键前置坑**：gh 请求 api.github.com 必须走代理，否则报 `Post "https://api.github.com/graphql": unexpected EOF`；执行 gh / git push 前先跑 `scripts/get-proxy-port.ps1` 取端口并注入环境变量。注意 `$env:HTTPS_PROXY` 非空**不代表可用**——用户级变量可能残留已失效的历史端口，必须同时确认脚本报 `listener: OK`。
+
+**执行步骤**：
+
+0. **先取端口**：`powershell -ExecutionPolicy Bypass -File scripts/get-proxy-port.ps1`，确认输出 `listener: OK` 后，按脚本打印的 env 行注入 `$env:HTTPS_PROXY` / `$env:HTTP_PROXY`；需要让仓库内脚本（`merge-dev.ps1` 等）直接调 git 时，用 `-Apply -RepoPath <repo>` 写回仓库 config
+1. 查询 CI 状态：`gh api repos/{owner}/{repo}/actions/runs` / `gh api repos/{owner}/{repo}/actions/jobs/{id}/logs`（§1.4 步骤 2 优先路径）
+2. 创建/查看 PR：`gh pr create --base dev --head <branch>` / `gh pr view <number>`（squash message 同样必须符合 §15.2 规范）
+3. 通用仓库操作：`gh repo view`、`gh api <path>`
+
+**禁止事项**：
+
+- **禁止**在 gh CLI 可用时仍走"git credential fill 取 PAT 调 REST API"或"派 browser-agent 开 PR"旧路径
+- **禁止**执行 gh / git push 前不确认代理可用（以 `scripts/get-proxy-port.ps1` 读出的端口 + `listener: OK` 为准，新开终端或临时注入二选一）
+- **禁止**在规则、脚本、仓库配置里写死代理端口号；端口只允许来自 v2rayN 配置的运行时读取值
+
+**反例（2026-10-27）**：`gh auth login` 在旧终端执行时报 `unexpected EOF`——用户级代理环境变量刚写入但旧终端未加载，gh 直连 api.github.com 被断；新终端加载代理后重试即成功。此前长期无 gh CLI，CI 查询依赖 git credential fill 取 PAT、PR 创建依赖 browser-agent，均属应被本条规则取代的旧路径。
+
+**反例（2026-11-11）**：合并 `feature/container-preflight-bootstrap` 时 git push 连续失败——仓库 `.git/config` 里 `http.proxy=socks5h://127.0.0.1:11111`、`https.proxy=http://127.0.0.1:10922` 是早期会话写入的硬编码端口，两个端口均已无监听；同时本机 v2rayN 的实际入站已漂移到 11133（原端口被占用后核心重新绑定）。定位方式：`Get-NetTCPConnection -State Listen` 过滤 xray/v2rayN 进程 PID 找到真实监听端口，再从 `guiConfigs\guiNConfig.json` 的 `.inbound[0].localPort` 确认。教训：**端口不得写死进仓库配置**，且 `$env:HTTPS_PROXY` 有值不等于有效（用户级变量同样残留 10808 这类过期端口）。
 
 ---
 
@@ -282,6 +313,23 @@ powershell -ExecutionPolicy Bypass -File .\rebuild-service.ps1 -Service admin -S
 参考本规则本身的写入过程：
 - **根因**：Admin 构建后用户反馈"没有变化"，排查发现是 nginx 30 天强缓存 + 浏览器缓存导致
 - **规则化**：该经验已写入第 3.2 节（Admin 重建后需硬刷新），属于更新已有规则而非新增
+
+### 7.5 改规则必改索引（强制）
+
+**铁律**：每次修改 DEV-RULES.md（新增章节、修改章节、调整编号）后，**必须同步更新 `docs/DEV-RULES-INDEX.md`**，保证索引与规则正文一致。
+
+**触发条件**：任何对 DEV-RULES.md 的编辑操作（新增/修改/删除章节或条款）。
+
+**执行步骤**：
+
+1. 定位本次改动涉及的章节（新增 → 在索引"任务类型→适用章节映射"中补充对应行；修改 → 核对映射表述是否仍然准确）
+2. 若新增章节属于红线类（版本管理/部署/质量安全/重建纪律等），必须同步评估是否加入索引"红线保底清单"
+3. 索引文件在变更记录表中登记本次改动（日期 + 变更内容）
+4. 提交时 DEV-RULES.md 与 DEV-RULES-INDEX.md 必须**同一次提交**，禁止单独提交其一
+
+**理由**：索引是规则的导航入口，改规则不同步索引会导致索引失效、检索误判，规则成为"查不到的死规则"。
+
+**反例**：仅追加规则章节而忘记更新索引，后续任务按旧索引检索，遗漏新规则约束。
 
 ---
 
@@ -516,6 +564,19 @@ podman exec forge-postgres psql -U postgres -d forge -c "SELECT count(*) FROM di
 3. 交付性文件（报告、文档、最终产物）不得放入 `temp/`；交付物按第 6 节在 `docs/` 或对应模块目录落地并通过 `yyb-product` 声明
 4. `temp/` 下内容为一次性产物，可随时删除，不影响仓库完整性
 
+**清理触发条款（强制）**：
+
+**触发条件**：PR 合并完成，或用户对当前 fix/feature 分支明确"验证通过"时，**必须**执行 temp 清理，禁止把临时产物无限期滞留。
+
+**执行步骤**：
+
+1. 清理范围：仓库根目录 `temp/` 下的全部文件与子目录
+2. 保留例外：近 3 天内产生的文件（可能仍有排查参考价值）与备份类资产（`temp/` 内的数据库 dump、MinIO 同步副本等，按 §14.2 命名规则识别）
+3. 清理后汇报：说明删除的文件数与释放的空间，剩余内容简要列举
+4. 清理动作本身不产生提交（temp/ 已在 .gitignore）；如发现 temp/ 外残留的临时文件散落，按 §12 迁入 temp/ 后一并处理
+
+**反例**：多次任务在 temp/ 累积构建日志、截图、dump 达数 GB / 十余万文件，磁盘占用失控且排查时难以定位有效证据（2026-10 曾清理 3.3GB / 13.4 万文件）。
+
 **反例**：在根目录直接生成 `dev.log`、`test_report.html`，或把测试截图、pyc、日志散落在 `admin/src/`、`backend/` 源码目录下，造成 git 状态污染与误提交（2026-08-18 曾清理根目录 16 个构建日志 + backend/dev.log.bak + 12 个 `__pycache__`）。
 
 ---
@@ -549,16 +610,24 @@ podman exec forge-postgres psql -U postgres -d forge -c "SELECT count(*) FROM di
 
 ### 13.2 Git Hooks
 
-- **backend**：`backend/.pre-commit-config.yaml`（pre-commit 框架）。安装：`uv tool install pre-commit && cd backend && pre-commit install --hook-type pre-commit --hook-type commit-msg`；手动全量检查：`pre-commit run --all-files`
-  - 本机注意：pre-commit 框架安装在 `C:\Users\tank\.local\precommit-env`，hook 通过该环境执行 ruff/mypy；若系统 App Control 阻止 `.venv` 内 Python 执行，可改用 `uv tool install` 安装的独立环境运行 `pre-commit run --all-files`
-- **portal-web / admin**：simple-git-hooks（配置在各自 package.json），`pnpm install` 时由 `prepare` 脚本自动安装 hooks
-- **hooks 架构冲突（重要）**：backend 使用 pre-commit 框架、前端使用 simple-git-hooks，两者都占用 `.git/hooks/`，后者安装会覆盖前者。当前统一由 backend 的 pre-commit 框架管理 git hooks（含 commit-msg 校验，全仓库生效）；simple-git-hooks 仅保留配置，**不要在本地安装**（会破坏 backend hooks）。前端模块的提交信息校验由 pre-commit 的 commit-msg hook 统一兜底（conventional-pre-commit）
+**基线实况（2026-11-06 逐项核对，以此为准）**：仓库唯一的 hook 安装器是 **simple-git-hooks**（配置在 `admin/`、`portal-web/` 的 package.json `simple-git-hooks` 字段），`pnpm install` 的 `prepare` 阶段把两个薄包装写入 `.git/hooks/`：
+
+| hook | 入口 | 覆盖范围 |
+|------|------|----------|
+| pre-commit | `scripts/pre-commit.mjs` | 按 staged 文件定位子项目并跑对应门禁：admin（`pnpm typecheck` + oxlint/eslint 检查模式，禁 `--fix` 防 diff 漂移）、portal-web（`pnpm lint` + `pnpm typecheck`）、backend（`uv run ruff check .` + `uv run mypy .`）；纯根级配置/文档改动直接放行 |
+| commit-msg | `portal-web/scripts/check-commit-msg.mjs` | Conventional Commits 校验（§15），`merge` / `revert` / `fixup!` / `squash!` 放行 |
+
+- **backend 的 pre-commit 框架不再落地本机**：`backend/.pre-commit-config.yaml` 保留作 CI 与他机参考，但本机 `uv tool install pre-commit` 不可用（`%APPDATA%\uv\tools\pre-commit` 为空壳目录、`~\.local\precommit-env` 无二进制），且其 ruff/mypy 条目与 `scripts/pre-commit.mjs` 内的 backend 门禁重复。backend 提交前门禁统一由 `scripts/pre-commit.mjs` 执行；需要手动全量时用 `cd backend; uv run ruff check .; uv run mypy .`
+- **禁止再安装第二套 hook 安装器（重要）**：两套安装器都写 `.git/hooks/pre-commit`，后装者静默覆盖先装者，会让门禁在无报错的情况下失效。任何"提交没有被检查"的现象，先用 `Get-Content .git/hooks/pre-commit` 确认入口仍是 `node scripts/pre-commit.mjs`
+- **hook 安装/恢复**：`cd portal-web; pnpm install`（`prepare` 自动写 hooks）。撤销单个 hook 临时跳过用 `SKIP_SIMPLE_GIT_HOOKS=1 git commit ...`，禁止用 `git commit --no-verify` 代替（`--no-verify` 会同时跳过 commit-msg 校验）
 - **本机 node 环境**：node 通过 fnm 管理（multishell 目录 `C:\Users\tank\AppData\Local\fnm_multishells\<id>`），PowerShell 默认 PATH 不含 node，运行 node/pnpm 前需注入：`Get-ChildItem $env:LOCALAPPDATA\fnm_multishells -Directory | Sort-Object LastWriteTime -Descending | Select-Object -First 1`
+- **hook 的 node 版本守卫（2026-11-05）**：`scripts/pre-commit.mjs` 启动后先校验当前 node ≥ 22.13（pnpm 11.x 硬门槛）。低于门槛时自动扫描 fnm / nvm / volta 安装目录，取满足条件的最高版本 re-exec 自身，并把该 node 所在目录前置到 PATH，使 `pnpm lint` / `pnpm typecheck` 子进程命中合规 node；`FORGE_HOOK_NODE_REEXEC=1` 防递归。找不到合规 node 时直接报错阻断，并提示安装 node ≥ 22.13。
+  - 反例（2026-11-05）：hook 直接用宿主默认 node v22.12.0 跑 `pnpm lint`，报 `This version of pnpm requires at least Node.js v22.13` 导致提交被拦，只能手工在命令前注入 fnm PATH 才能提交
 - 本地 hooks 执行的是提交前快检；CI 始终兜底执行同等检查，两者缺一不可
 
 ### 13.3 CI 门槛（.github/workflows/ci-cd.yml）
 
-- **test-backend**：ruff + mypy + pytest（含覆盖率上报）+ pip-audit（Python 依赖漏洞）
+- **test-backend**：ruff check `src/` + ruff format --check `src/` + mypy 全量 `.`（含根级脚本与 `scripts/`，避免根级死代码逃过 CI）+ pytest（含覆盖率上报）+ pip-audit（Python 依赖漏洞）
 - **test-frontend**：eslint + vitest + typecheck + build + `pnpm audit --prod`
 - **test-admin**：lint（oxlint + eslint）+ vue-tsc + build + `pnpm audit --prod`
 - **security-scan**：gitleaks 全仓密钥扫描（含历史提交）
@@ -811,6 +880,7 @@ podman exec forge-postgres psql -U postgres -d forge -c "SELECT count(*) FROM di
 4. **容器拉起**：podman-compose.exe 可能被本机 Application Control 策略拦截，此时用 `podman start <容器列表>` 逐一起动，无需逐容器 `podman run`（容器配置已持久化）
 5. **环境故障恢复顺序**：先查 INFRA-BASELINE.md 的恢复 SOP；禁止重复执行已知无效的 `wsl --shutdown` / 重启 wslservice 等操作
 6. **环境问题出现时**：优先检查访问地址是否误用 localhost（最常见误判），再按 SOP 定位转发链路
+7. **恢复完成声明（强制）**：任何环境恢复/修复操作后，必须按 INFRA-BASELINE §5 步骤 6 执行全组件健康检查（10 容器逐个 Up/healthy + 网关 302 + admin 200 + backend health 200 + 真实对象存储链路 200），全绿后才可声称修复完成；**禁止只验证故障单条链路（如图片 200）就宣布修复**。反例：2026-10-17 forge-minio Exited(0) 致 C 端商品图 404，仅手动拉起 minio + 抽样图片 200 即声称已修复，遗漏全组件核对。
 
 ---
 
@@ -982,5 +1052,172 @@ admin / portal 重建后，旧标签页持有的是**指向旧容器的失效连
 
 ---
 
-*最后更新：2026-10-03*
+## 22. Admin 拖拽组件插槽规范（vue-draggable-plus，强制）
+
+> **背景**：2026-10-23 排查「admin 商品图片区空白、C 端正常」时发现：products-detail/index.vue 误用 vuedraggable 的 `<template #item="{ element, index }">` 旧 API，但项目实际使用的 vue-draggable-plus 0.6.1 组件内部只调用 default 插槽（`e.default?.call(e, u)`），#item 插槽被静默忽略——组件拿到完整数据数组却渲染出空容器，页面无任何报错。
+
+### 22.1 触发条件
+
+- 在 admin/ 中使用 `<VueDraggable>`（vue-draggable-plus）编写拖拽列表
+- 排查"拖拽列表有数据但渲染为空 / 子节点数量为 0 / 无报错"类问题
+
+### 22.2 执行步骤（正确做法）
+
+1. **必须使用 default 插槽 + v-for 自渲染列表项**：
+   ```html
+   <VueDraggable v-model="images" :item-key="(item) => item.key || item.url" :animation="150">
+     <template #default>
+       <div v-for="(img, idx) in images" :key="img.key || img.url"> ... </div>
+     </template>
+   </VueDraggable>
+   ```
+2. 项目内其它组件（ProductDetailBlocks、PropertyPanel、ai-config）均按此写法，新增拖拽列表一律对齐
+3. 排查此类问题时直接核对组件源码渲染逻辑（`node_modules/vue-draggable-plus/dist` 中是否 `call(e.default)`），再对照模板插槽名
+
+### 22.3 禁止事项
+
+- **禁止**在 VueDraggable 中使用 `<template #item="{ element, index }">`（vuedraggable 旧 API）——插槽名不匹配被静默忽略，容器为空且无报错
+- **禁止**看到"组件拿到数据、DOM 为空"就归咎于请求/缓存/构建，先核对插槽 API 与组件版本
+
+**反例（2026-10-23）**：products-detail/index.vue 图片区误用 #item 插槽，商品 37 的 images 数组 9 条数据正常（接口/DB/MinIO 全通、无 JS 报错）但图片区渲染 0 张；改为 default 插槽 + v-for 后重建 admin，9 张图正常渲染。
+
+*最后更新：2026-10-23*
+
+---
+
+## 23. 本地开发环境约束：Podman Machine 运维基线（强制）
+
+> **背景**：podman machine（wsl 后端）的 ext4.vhdx 默认落在系统盘用户目录且动态扩展，`build --no-cache` 会产生大量中间层镜像使 vhdx 只增不缩，是系统盘主要占用源之一。2026-10 实测 vhdx 膨胀至 117.3 GB，系统盘可用仅 25.6 GB（8.9%），逼近处置水位。本章固化 machine 存储位置、重建、清理与监控约束。
+
+### 23.1 machine 存储位置纪律（系统盘排除）
+
+**铁律**：podman machine 的默认存储**必须排除系统盘（C 盘）**，系统盘严禁作为 machine vhdx 的存放位置。
+
+**执行步骤**：
+
+1. 用户未指定存储位置时，**必须先询问用户是否要指定位置**，禁止默认将 machine 建在系统盘用户目录
+2. 用户已指定位置时，machine init / 重建必须落在该指定位置
+3. **当前用户（老板）的指定**：存储位置 `F:\podman-machine`，网络模式 User mode networking（`UserModeNetworking=true`）
+4. **禁止迁移策略**：本章不提供 vhdx 迁移方案（如 `wsl --export/import` 搬家、compact 后迁移等）；位置不符时走 §23.2 重建流程，重建前必须先备份
+
+**当前基线（2026-11-11 重建后，以 `podman machine inspect` 为准）**：
+
+| 项 | 值 |
+|----|----|
+| machine 名 | `podman-machine-default`（wsl 后端，rootless） |
+| 磁盘上限 | 50 GiB（`--disk-size 50`） |
+| 内存 | 4096 MiB（`--memory 4096`） |
+| CPU | 8（`--cpus 8`） |
+| 网络模式 | `UserModeNetworking=true` |
+| vhdx 实体路径 | `F:\podman-machine\podman-machine-default\ext4.vhdx` |
+| vhdx 告警阈值 | 45 GB（preflight `-MaxVhdxGB`），宿主盘剩余 20 GB |
+
+**落盘实现方式（必须按此复现）**：`podman machine init` 没有指定存储路径的参数，`F:\podman-machine` 通过目录 junction 实现——
+
+1. 直接 `podman machine init --cpus 8 --disk-size 50 --memory 4096`，vhdx 落 `C:\Users\<user>\.local\share\containers\podman\machine\wsl\wsldist\podman-machine-default\ext4.vhdx`
+2. `wsl --shutdown` 释放文件句柄（否则报"另一个进程正在使用此文件"）
+3. `Move-Item ...\wsldist\podman-machine-default F:\podman-machine\`（保持 `podman-machine-default\ext4.vhdx` 层级）
+4. `cmd /c rmdir ...\wsl\wsldist` 删空目录，再 `cmd /c mklink /J ...\wsl\wsldist F:\podman-machine`
+
+陷阱：`init` 前若残留 `wsldist` 目录或 junction（如上次中断），会报 `could not create wsldist directory: ... already exists`，必须先清空 `...\machine\wsl\` 下除 `cache` 外的所有内容再重试。
+
+**反例（2026-10）**：默认路径 `C:\Users\<user>\.local\share\containers\podman\machine\wsl\wsldist\podman-machine-default\ext4.vhdx` 膨胀至 117.3 GB，系统盘仅剩 25.6 GB（8.9%）。
+
+### 23.2 machine 重建纪律（高风险）
+
+**铁律**：`podman machine rm`（或 `wsl --unregister`）会删除整个发行版，内部所有容器、镜像、Local Volumes 数据**全部丢失**。
+
+**执行步骤**：
+
+1. 重建前必须备份：卷数据用 `podman volume export` 或容器内打包；仅存本地的镜像先 `podman save` 导出
+2. 重建属于 🔴 高风险操作，执行前必须向用户说明影响并**获得明确授权**
+3. 重建后核对：machine 存储落在指定位置（§23.1）、`UserModeNetworking=true`、端口与 system connection 正常（ssh 端口可能被重分配，需更新 connection）
+
+**反例**：曾出现 podman machine 启动后 ssh 端口冲突被重分配（56736→51528），未更新 system connection 导致后续命令失败。
+
+**标准重建流程（save/load 版，2026-11-11 实测）**：
+
+1. **备份**（落非系统盘，如 `G:\backup`）
+   - `podman exec forge-postgres bash -c "pg_dump -U postgres -d forge --clean --if-exists -f /tmp/x.sql"` + `podman cp` 取回
+   - 卷：`podman volume export <vol> --output <tar>`（postgres-data / minio-data / admin-assets-history / gateway-logs；redis-data 为缓存可跳过）
+   - 镜像：`podman save -o images_forge.tar`（4 个 localhost/forge-*）+ `podman save -o images_base.tar`（postgres/redis/minio/rocketmq/nginx）
+   - `docker\.env` 拷贝（gitignore 文件；compose 本体在 git 内不需备份）
+2. **销毁**：`podman machine stop` → `podman machine rm --force` → `wsl --unregister <闲置 distro>`；残留目录用 `delete` 工具清理（禁止 shell 递归删除，会被安全策略拦截）
+3. **重建**：按 §23.1 落盘流程 init + junction
+4. **恢复**：`podman machine start` → `podman volume create` 5 个卷 → `podman volume import <vol> <tar>` → `podman load -i` 两组镜像 → `podman-compose --project-name docker -f docker\docker-compose.yml up -d`
+   - **顺序铁律**：卷必须 import 完成后再 `up -d`，否则 postgres 会用空库初始化
+5. **验证（不得省略）**：`information_schema` 表数 43、`products` 32 行、`alembic_version` 有版本、minio bucket（forge / product-images）、8002/health、8001/health、3000、8080、8080/admin/ 均 200、10 个容器 Up
+
+### 23.3 无用容器与镜像清理
+
+**触发条件**：磁盘水位告警、长时间未清理、`build --no-cache` 大量构建后。
+
+**执行步骤**：
+
+1. 先用 `podman system df` 查镜像/容器/卷的 SIZE 与 RECLAIMABLE，确认占用来源
+2. 回收悬空镜像与无用对象：`podman system prune`（必要时加 `--volumes`，但须先确认卷无业务数据）
+3. 关键陷阱：prune 后 vhdx **物理文件不会自动缩小**，要真正归还宿主磁盘需容器内 `fstrim` + `wsl --shutdown` + 压缩 vhdx（`optimize-vhd` / diskpart compact）
+4. 清理动作涉及容器/镜像删除，执行前按 §21 核对影响范围
+
+### 23.4 磁盘水位与 machine 监控
+
+**触发条件**：每次环境操作会话、每周例行检查。
+
+**执行步骤**：
+
+1. 系统盘水位：可用 <15% 必须评估处置，<10% 必须立即处置并告知用户
+2. 监控重点：`podman system df` 占用、machine vhdx 大小（主要占用源）、无用容器/镜像堆积
+3. **machine 侧阈值**（与 `docker\preflight.ps1` 保持一致）：vhdx > 45 GB 告警（磁盘上限 50 GB，逼近即走重建而非 compact）；vhdx 所在盘（F:）剩余 < 20 GB 告警
+4. 水位与占用情况必须在会话中如实同步给用户，禁止用"环境优化""整理"等中性词掩盖删除/清理动作
+
+**反例**：仅凭 `build --no-cache` 成功就宣布环境健康，未核对磁盘水位，导致系统盘逼近 <10% 处置线才被发现。
+
+---
+
+## 24. 运行态版本一致性：分支 · 镜像 · DB 三方对齐（强制）
+
+> **背景**：2026-11-12 admin「税费配置 / 支付通道」页面能打开，但所有接口返回 404「请求的内容不存在」。根因不是代码 bug，而是运行态三方版本错位：**DB 已迁到 `0054_tax_config_perms`、admin 镜像已是 feature 分支产物，但 backend 容器跑的是 dev 分支代码**（dev 上根本没有 `tax_config.py` / `payment_config.py`）。页面（前端产物）在、接口（后端代码）不在 → 典型"半套环境"。
+
+**核心铁律**：`git checkout` 会改变运行态。backend 源码是 bind mount（`../backend/src:/app/src`），工作区切到哪个分支，容器内跑的就是哪个分支的代码——切分支等价于改线上代码，必须重启并验证，不能当作"只是本地操作"。
+
+### 24.1 触发条件
+
+- admin 页面能打开、菜单可见，但接口报 404「请求的内容不存在」/ 功能"莫名消失"
+- migration 已执行（`alembic current` 已是新版本），但对应接口仍 404
+- 刚从别的分支切回/切走、或他人分支与本分支交叉验证后
+- 重构、拆模块、新增 admin 子路由后出现"某几个接口只在部分人环境存在"
+
+### 24.2 排查口径：先做三方对齐，再查代码（禁止反序）
+
+1. **确认后端源码来源**：`git branch --show-current` + 容器内核对文件是否真实存在，例：
+   `podman exec forge-backend ls /app/src/forge/api/admin/v1/ | Select-String 'tax_config|payment_config'`
+   文件不存在 → 根本不用往下查业务逻辑，问题在分支错位
+2. **确认路由是否注册**：backend 的 admin 路由用 `_safe_include`（静默失败）注册，缺模块时**不报错、直接注册不到路由** → 表现为 404 而非 500，正是本坑特征。核对 `backend/src/forge/api/admin/v1/router.py` 的 `_safe_include(...)` 与目标文件是否同时存在
+3. **确认 admin 产物来源**：容器内产物特征串 grep（§11.2），确认前端镜像构建自哪个分支的源码
+4. **确认 DB 版本**：`podman exec forge-backend alembic current`，与代码分支携带的 migration 是否匹配
+5. **三方一致后**才重启 backend（bind mount 改代码只需 `restart`，无需重建镜像）并做端到端验证（§10）
+
+> 版本错位时的正确处置：把工作区切到**与镜像/DB 匹配的那个分支**（本例 `feature/payment-config-tax`），重启 backend，再做全链路验证；**不要**为了"让页面不报错"去临时补写接口。
+
+### 24.3 快速判定 404 归属（前端 / 网关 / 后端）
+
+1. 网关访问日志（`gateway-logs` 卷，§21）确认请求是否到达上游，未到达 → 网关路由问题
+2. `curl 127.0.0.1:8002/openapi.json` grep 目标路径，直连后端就 404 → 后端未注册（99% 是 §24.2 第 1~2 步）
+3. 直连 200、经 8080 404 → 网关/路由前缀问题，与代码无关
+
+### 24.4 禁止事项
+
+- **禁止**看到 admin 页面存在就断定后端接口已就位——前端产物与后端代码可以来自不同分支
+- **禁止**把 `_safe_include` 的静默失败当作"路由配置正确"，新增模块时必须核对容器内文件与路由双存在
+- **禁止**在报 404 时先改前端请求路径或加兜底提示，必须先证明问题在不在链路上
+- **禁止**切分支后跳过重启与端到端验证就宣布修复完成（§10、§11）
+- **禁止**在待合并分支未同步 dev 时直接跑合并脚本——本地 `scripts/*.ps1` 可能尚不存在（脚本由 dev 引入）
+
+### 24.5 反例（2026-11-12）
+
+现象：admin「站点 / 税费配置」提示"加载税费配置失败""请求的内容不存在"。误判方向为前端接口地址写错。实际 `git ls-tree dev` 确认 dev 分支的 admin 与 backend **都不含** tax/payment 配置代码，源码只在 `feature/payment-config-tax`；DB 已被该分支 migration 迁移过。处置：切到该分支 + `restart backend`，`tax-config / payment-config / tax preview / /admin/` 全部 200，未改任何业务代码。
+
+---
+
+*最后更新：2026-11-12*
 

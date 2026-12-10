@@ -14,6 +14,15 @@ export const resourceApi = {
       'Content-Type': 'multipart/form-data'
     });
   },
+  /** 登记外部 URL 为资源（幂等：同站点同 URL 复用已有记录） */
+  registerExternal: (params: { url: string; name?: string; fileType?: string; directory?: string; tags?: string[] }) =>
+    post('/api/admin/v1/resources/register-external', {
+      name: params.name || '',
+      url: params.url,
+      file_type: params.fileType || undefined,
+      directory: params.directory || '',
+      tags: params.tags || []
+    }),
   /** 列表 */
   list: (params: {
     type?: string;
@@ -28,6 +37,16 @@ export const resourceApi = {
   detail: (id: string) => get(`/api/admin/v1/resources/${id}`),
   /** 重命名 */
   rename: (id: string, name: string) => patch(`/api/admin/v1/resources/${id}`, { name }),
+  /** 更新外链 URL（仅 object_key 为空的外链资源；同步刷新引用处商品图地址） */
+  updateUrl: (id: string, url: string) => patch(`/api/admin/v1/resources/${id}`, { url }),
+  /** 图片编辑替换：裁剪产物上传为新资源，商品引用切到新资源，旧资源保留 */
+  replaceImage: (id: string, file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return post(`/api/admin/v1/resources/${id}/replace-image`, form, {
+      'Content-Type': 'multipart/form-data'
+    });
+  },
   /** 目录树 */
   directories: () => get('/api/admin/v1/resources/meta/directories'),
   /** 标签列表 */
@@ -67,5 +86,14 @@ export const resourceApi = {
   /** 单个软删 */
   remove: (id: string) => del(`/api/admin/v1/resources/${id}`),
   /** 批量软删 */
-  batchRemove: (ids: string[]) => del('/api/admin/v1/resources', { ids })
+  batchRemove: (ids: string[]) => del('/api/admin/v1/resources', { ids }),
+  /** 取证验证（P4）：上传疑似盗图 -> sha256/pHash 比对 + 隐写提取 + 下载日志对账 */
+  verifyForensics: (file: File, threshold = 10) => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('threshold', String(threshold));
+    return post('/api/admin/v1/resources/forensics/verify', form, {
+      'Content-Type': 'multipart/form-data'
+    });
+  }
 };

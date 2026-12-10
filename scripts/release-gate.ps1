@@ -63,26 +63,35 @@ if (-not $unrelBlock -or $unrelBlock -match '(?s)^\s*(##\s|$)') {
 Write-Host '[release-gate] CHANGELOG [Unreleased] has entries.' -ForegroundColor Green
 
 # ---------- version consistency ----------
+$verBe = '(?m)^version\s*=\s*"([^"]+)"'
+$verPkg = '(?m)^\s*"version"\s*:\s*"([^"]+)"'
 try {
-    $be = (Get-Content 'backend/pyproject.toml' -Raw | Select-String -Pattern '^version\s*=\s*"([^"]+)"' -AllMatches).Matches[0].Groups[1].Value
+    $be = (Select-String -InputObject (Get-Content 'backend/pyproject.toml' -Raw) -Pattern $verBe -AllMatches).Matches[0].Groups[1].Value
 } catch { $be = $null }
 try {
-    $pw = (Get-Content 'portal-web/package.json' -Raw | Select-String -Pattern '"version"\s*:\s*"([^"]+)"' -AllMatches).Matches[0].Groups[1].Value
+    $pw = (Select-String -InputObject (Get-Content 'portal-web/package.json' -Raw) -Pattern $verPkg -AllMatches).Matches[0].Groups[1].Value
 } catch { $pw = $null }
 try {
-    $aw = (Get-Content 'admin/package.json' -Raw | Select-String -Pattern '"version"\s*:\s*"([^"]+)"' -AllMatches).Matches[0].Groups[1].Value
+    $aw = (Select-String -InputObject (Get-Content 'admin/package.json' -Raw) -Pattern $verPkg -AllMatches).Matches[0].Groups[1].Value
 } catch { $aw = $null }
 Write-Host "[release-gate] Versions - backend=$be portal-web=$pw admin=$aw"
-$vers = @($be, $pw, $aw) | Where-Object { $_ }
-if (($vers | Select-Object -Unique).Count -gt 1) {
-    Write-Host '[release-gate] WARNING: version mismatch across modules; bump all in this release.' -ForegroundColor Yellow
+if (-not $be -or -not $pw -or -not $aw) {
+    Fail "Version field missing (backend='$be' portal-web='$pw' admin='$aw'). DEV-RULES 2.x requires all three (backend/pyproject.toml, portal-web/package.json, admin/package.json)."
 }
+$vers = @($be, $pw, $aw) | Select-Object -Unique
+if ($vers.Count -gt 1) {
+    Fail "Version mismatch across modules (backend=$be portal-web=$pw admin=$aw). Bump all three to the same release version."
+}
+Write-Host "[release-gate] Version consistent: $be" -ForegroundColor Green
 
 # ---------- full gate vs main ----------
 Write-Host '[release-gate] Running code review gate against origin/main...'
-$gateArgs = @('-Base', 'origin/main')
-if ($SkipQuality) { $gateArgs += '-SkipQuality' }
-& (Join-Path $PSScriptRoot 'code-review-gate.ps1') @gateArgs
+$gatePath = Join-Path $PSScriptRoot 'code-review-gate.ps1'
+if ($SkipQuality) {
+    & $gatePath -Base 'origin/main' -SkipQuality
+} else {
+    & $gatePath -Base 'origin/main'
+}
 if ($LASTEXITCODE -ne 0) { Fail 'Code review gate reported blockers.' }
 
 Write-Host ''

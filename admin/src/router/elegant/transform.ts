@@ -163,6 +163,7 @@ function transformElegantRouteToVueRoute(
 const routeMap: RouteMap = {
   "root": "/",
   "not-found": "/:pathMatch(.*)*",
+  "content-list": "/content/list",
   "403": "/403",
   "404": "/404",
   "500": "/500",
@@ -171,11 +172,14 @@ const routeMap: RouteMap = {
   "ai-probe": "/ai-probe",
   "brands": "/brands",
   "categories": "/categories",
+  "content": "/content",
+  "content-edit": "/content-edit",
   "dashboard": "/dashboard",
   "iframe-page": "/iframe-page/:url",
   "login": "/login/:module(pwd-login|code-login|register|reset-pwd|bind-wechat)?",
   "orders": "/orders",
   "orders-detail": "/orders-detail",
+  "payment-config": "/payment-config",
   "pricing": "/pricing",
   "product-types": "/product-types",
   "products": "/products",
@@ -188,6 +192,7 @@ const routeMap: RouteMap = {
   "shipments": "/shipments",
   "site-config": "/site-config",
   "suppliers": "/suppliers",
+  "tax-config": "/tax-config",
   "users": "/users"
 };
 

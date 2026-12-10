@@ -84,6 +84,24 @@ export const generatedRoutes: GeneratedRoute[] = [
     }
   },
   {
+    name: 'content',
+    path: '/content',
+    component: 'layout.base$view.content',
+    meta: {
+      title: 'content',
+      i18nKey: 'route.content'
+    }
+  },
+  {
+    name: 'content-edit',
+    path: '/content-edit',
+    component: 'layout.base$view.content-edit',
+    meta: {
+      title: 'content-edit',
+      i18nKey: 'route.content-edit'
+    }
+  },
+  {
     name: 'dashboard',
     path: '/dashboard',
     component: 'layout.base$view.dashboard',
@@ -133,6 +151,15 @@ export const generatedRoutes: GeneratedRoute[] = [
     meta: {
       title: 'orders-detail',
       i18nKey: 'route.orders-detail'
+    }
+  },
+  {
+    name: 'payment-config',
+    path: '/payment-config',
+    component: 'layout.base$view.payment-config',
+    meta: {
+      title: 'payment-config',
+      i18nKey: 'route.payment-config'
     }
   },
   {
@@ -241,6 +268,15 @@ export const generatedRoutes: GeneratedRoute[] = [
     meta: {
       title: 'suppliers',
       i18nKey: 'route.suppliers'
+    }
+  },
+  {
+    name: 'tax-config',
+    path: '/tax-config',
+    component: 'layout.base$view.tax-config',
+    meta: {
+      title: 'tax-config',
+      i18nKey: 'route.tax-config'
     }
   },
   {

@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { ref, reactive, onMounted } from 'vue';
-import { NButton, NCard, NFormItem, NGi, NGrid, NInput, NInputNumber, NSelect, NSpin, NSwitch } from 'naive-ui';
+import { NAlert, NButton, NCard, NFormItem, NInput, NSpin, NSwitch } from 'naive-ui';
+import { VueDraggable } from 'vue-draggable-plus';
 import { get, put } from '@/service/api/helper';
+import { useRouteStore } from '@/store/modules/route';
+import type { MenuOrderConfig } from '@/store/modules/route/shared';
+
+const routeStore = useRouteStore();
 
 const loading = ref(true);
 const saving = ref(false);
@@ -9,45 +14,13 @@ const saveMsg = ref('');
 const saveError = ref(false);
 
 const localSettings = reactive({
-  store_name: 'Forge',
-  currency: 'USD',
-  region: 'AE',
-  language: 'en',
-  product_audit_enabled: false,
-  order_settings: {
-    auto_review: false,
-    max_items_per_order: 10,
-    default_currency: 'USD',
-    order_prefix: 'PAI',
-    expiry_hours: 24
-  },
   notifications: { email_enabled: true, admin_email: '', order_alerts: true }
 });
-
-const currencyOptions = [
-  { label: 'USD', value: 'USD' },
-  { label: 'AED', value: 'AED' },
-  { label: 'SAR', value: 'SAR' }
-];
-const regionOptions = ['AE', 'SA', 'KW', 'QA', 'OM', 'BH'].map(v => ({ label: v, value: v }));
-const langOptions = [
-  { label: 'English', value: 'en' },
-  { label: 'Arabic', value: 'ar' }
-];
 
 async function loadSettings() {
   try {
     const res = await get('/api/admin/v1/settings/');
     if (res.data && Object.keys(res.data).length) {
-      Object.assign(localSettings, res.data);
-      localSettings.order_settings = {
-        auto_review: false,
-        max_items_per_order: 10,
-        default_currency: 'USD',
-        order_prefix: 'PAI',
-        expiry_hours: 24,
-        ...res.data.order_settings
-      };
       localSettings.notifications = {
         email_enabled: true,
         admin_email: '',
@@ -79,70 +52,77 @@ async function saveAll() {
   }
 }
 
-onMounted(loadSettings);
+/* ---------- Menu order ---------- */
+
+const menuSaving = ref(false);
+const menuMsg = ref('');
+const menuError = ref(false);
+const menuOrderList = ref<App.Global.Menu[]>([]);
+
+function syncMenuOrderFromStore() {
+  menuOrderList.value = routeStore.menus.map(menu => ({
+    ...menu,
+    children: menu.children?.map(child => ({ ...child }))
+  }));
+}
+
+function collectMenuOrder(): MenuOrderConfig {
+  const top = menuOrderList.value.map(menu => menu.key);
+  const children: Record<string, string[]> = {};
+
+  menuOrderList.value.forEach(menu => {
+    if (menu.children?.length) {
+      children[menu.key] = menu.children.map(child => child.key);
+    }
+  });
+
+  return { top, children };
+}
+
+async function saveMenuOrder() {
+  menuSaving.value = true;
+  menuMsg.value = '';
+  menuError.value = false;
+  try {
+    const order = collectMenuOrder();
+    await put('/api/admin/v1/settings/menu_order', { value: order });
+    routeStore.refreshMenusWithOrder(order);
+    menuMsg.value = 'Menu order saved.';
+  } catch (e: any) {
+    menuError.value = true;
+    menuMsg.value = e.response?.data?.detail || 'Save failed';
+  } finally {
+    menuSaving.value = false;
+  }
+}
+
+async function resetMenuOrder() {
+  menuSaving.value = true;
+  menuMsg.value = '';
+  menuError.value = false;
+  try {
+    await put('/api/admin/v1/settings/menu_order', { value: {} });
+    routeStore.refreshMenusWithOrder(null);
+    syncMenuOrderFromStore();
+    menuMsg.value = 'Menu order reset to default.';
+  } catch (e: any) {
+    menuError.value = true;
+    menuMsg.value = e.response?.data?.detail || 'Reset failed';
+  } finally {
+    menuSaving.value = false;
+  }
+}
+
+onMounted(async () => {
+  await loadSettings();
+  syncMenuOrderFromStore();
+});
 </script>
 
 <template>
   <div class="flex flex-col gap-4">
     <NSpin :show="loading">
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <!-- Store Settings -->
-        <NCard :title="$t('page.settings.storeSettings')" size="small" class="md:col-span-2">
-          <NGrid :cols="2" :x-gap="16" :y-gap="12" responsive="screen">
-            <NGi span="1">
-              <NFormItem :label="$t('page.settings.storeName')">
-                <NInput v-model:value="localSettings.store_name" />
-              </NFormItem>
-            </NGi>
-            <NGi span="1">
-              <NFormItem :label="$t('page.settings.defaultCurrency')">
-                <NSelect v-model:value="localSettings.currency" :options="currencyOptions" />
-              </NFormItem>
-            </NGi>
-            <NGi span="1">
-              <NFormItem :label="$t('common.region')">
-                <NSelect v-model:value="localSettings.region" :options="regionOptions" />
-              </NFormItem>
-            </NGi>
-            <NGi span="1">
-              <NFormItem :label="$t('common.language')">
-                <NSelect v-model:value="localSettings.language" :options="langOptions" />
-              </NFormItem>
-            </NGi>
-          </NGrid>
-        </NCard>
-
-        <!-- Order Settings -->
-        <NCard :title="$t('page.settings.orderSettings')" size="small">
-          <NFormItem :label="$t('page.settings.autoReview')">
-            <NSwitch v-model:value="localSettings.order_settings.auto_review" />
-          </NFormItem>
-          <NFormItem :label="$t('page.settings.maxItemsPerOrder')">
-            <NInputNumber
-              v-model:value="localSettings.order_settings.max_items_per_order"
-              :min="1"
-              style="width: 100%"
-            />
-          </NFormItem>
-          <NFormItem :label="$t('page.settings.defaultCurrency')">
-            <NSelect v-model:value="localSettings.order_settings.default_currency" :options="currencyOptions" />
-          </NFormItem>
-          <NFormItem :label="$t('page.settings.orderPrefix')">
-            <NInput v-model:value="localSettings.order_settings.order_prefix" />
-          </NFormItem>
-          <NFormItem :label="$t('page.settings.expiryHours')">
-            <NInputNumber v-model:value="localSettings.order_settings.expiry_hours" :min="1" style="width: 100%" />
-          </NFormItem>
-        </NCard>
-
-        <!-- Product Audit Switch（PRODUCT-AUDIT-FLOW 开关化） -->
-        <NCard title="商品审核" size="small" class="md:col-span-2">
-          <div class="flex items-center justify-between">
-            <span class="text-sm text-gray-500">启用商品发布审核流程（默认关闭，对齐自营单商家模式）</span>
-            <NSwitch v-model:value="localSettings.product_audit_enabled" />
-          </div>
-        </NCard>
-
         <!-- Notifications -->
         <NCard :title="$t('page.settings.emailNotifications')" size="small">
           <NFormItem :label="$t('page.settings.emailNotifications')">
@@ -154,6 +134,65 @@ onMounted(loadSettings);
           <NFormItem :label="$t('page.settings.orderAlerts')">
             <NSwitch v-model:value="localSettings.notifications.order_alerts" />
           </NFormItem>
+        </NCard>
+
+        <!-- Menu order -->
+        <NCard :title="$t('page.settings.menuOrder')" size="small">
+          <NAlert type="info" :show-icon="true" class="mb-3">
+            {{ $t('page.settings.menuOrderTip') }}
+          </NAlert>
+
+          <div v-if="menuOrderList.length" class="flex flex-col gap-1">
+            <VueDraggable v-model="menuOrderList" class="flex flex-col gap-1" item-key="key">
+              <template #default>
+                <div
+                  v-for="menu in menuOrderList"
+                  :key="menu.key"
+                  class="border border-gray-200 dark:border-gray-700 rounded px-3 py-2 bg-white dark:bg-gray-800 cursor-move select-none"
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-sm font-medium">{{ menu.label }}</span>
+                  </div>
+                  <VueDraggable
+                    v-if="menu.children?.length"
+                    v-model="menu.children"
+                    class="flex flex-col gap-1 mt-2 pl-4"
+                    item-key="key"
+                  >
+                    <template #default>
+                      <div
+                        v-for="child in menu.children"
+                        :key="child.key"
+                        class="border border-dashed border-gray-300 dark:border-gray-600 rounded px-2 py-1 bg-gray-50 dark:bg-gray-700/50 cursor-move select-none text-xs"
+                      >
+                        {{ child.label }}
+                      </div>
+                    </template>
+                  </VueDraggable>
+                </div>
+              </template>
+            </VueDraggable>
+          </div>
+          <NAlert v-else type="warning" :show-icon="true" class="mb-3">
+            No menu available
+          </NAlert>
+
+          <div class="flex items-center gap-2 mt-3">
+            <NButton type="primary" size="small" :loading="menuSaving" @click="saveMenuOrder">
+              {{ $t('page.settings.saveMenuOrder') }}
+            </NButton>
+            <NButton size="small" :loading="menuSaving" @click="resetMenuOrder">
+              {{ $t('page.settings.resetMenuOrder') }}
+            </NButton>
+          </div>
+
+          <div
+            v-if="menuMsg"
+            class="text-sm p-2 mt-2 rounded"
+            :class="menuError ? 'text-red-600 bg-red-50' : 'text-green-600 bg-green-50'"
+          >
+            {{ menuMsg }}
+          </div>
         </NCard>
       </div>
     </NSpin>

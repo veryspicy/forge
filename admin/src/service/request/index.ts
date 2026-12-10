@@ -44,7 +44,11 @@ export const request = createFlatRequest(
       }
       // 请求成功即视为连接已恢复正常，清零超时刷新计数
       sessionStorage.removeItem(STALE_RELOAD_KEY);
-      markPhase('req:done', { url: String(response.config.url || '').split('?')[0].slice(0, 120) });
+      markPhase('req:done', {
+        url: String(response.config.url || '')
+          .split('?')[0]
+          .slice(0, 120)
+      });
       return response.data;
     },
     async onRequest(config) {
@@ -56,7 +60,9 @@ export const request = createFlatRequest(
       // 冻结定位打点：记录挂起请求，冻结报告可回溯到"停在哪一个请求上"（仅记 pathname，不带参数）
       markPhase('req:pending', {
         method: config.method || 'get',
-        url: String(config.url || '').split('?')[0].slice(0, 120)
+        url: String(config.url || '')
+          .split('?')[0]
+          .slice(0, 120)
       });
 
       // 应用层强制超时兜底：浏览器复用失效 keep-alive 连接时，XHR timeout 计时器可能不触发，
@@ -83,7 +89,9 @@ export const request = createFlatRequest(
       markPhase('req:fail', {
         code: error.code,
         status: error.response?.status,
-        url: String(error.config?.url || '').split('?')[0].slice(0, 120)
+        url: String(error.config?.url || '')
+          .split('?')[0]
+          .slice(0, 120)
       });
 
       // 请求失败同样清理强制超时定时器
@@ -136,10 +144,26 @@ export const request = createFlatRequest(
         return 'UNKNOWN_ERROR';
       };
 
-      // 401：先重置登录态，再提示（登录失败等场景 token 本就为空，reset 无副作用）
+      // 401：重置登录态 + 错误提示。并发 401 必须纳入 errMsgStack 去重，否则 token 失效时
+      // 多个请求同时失败会弹出多个"请先登录"；resetStore 仅在首次弹窗时执行一次。
+      // （登录失败等场景 token 本就为空，reset 无副作用）
       if (httpStatus === 401) {
-        useAuthStore().resetStore();
-        window.$message?.error(toLocalized(resolveCode()));
+        const message = toLocalized(resolveCode());
+
+        if (!request.state.errMsgStack?.length) {
+          request.state.errMsgStack = [];
+        }
+
+        const isExist = request.state.errMsgStack.includes(message);
+        if (!isExist) {
+          request.state.errMsgStack.push(message);
+          useAuthStore().resetStore();
+          window.$message?.error(message, {
+            onLeave: () => {
+              request.state.errMsgStack = request.state.errMsgStack.filter((msg: string) => msg !== message);
+            }
+          });
+        }
         return;
       }
 
