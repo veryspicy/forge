@@ -536,6 +536,7 @@ class TestImportImagesColumn:
         payload = response.json()["data"]
         assert payload["created"] == 1
         assert payload["failed"] == 0
+        assert create_mock.await_args is not None
         passed_data = create_mock.await_args.args[1]
         assert passed_data["images"][0]["resource_id"] == "img-1"
         assert passed_data["images"][0]["is_main"] is True
@@ -599,9 +600,7 @@ class TestRegisterImageUrls:
         fake_resource = MagicMock()
         fake_resource.id = "res-1"
         fake_resource.url = "https://cdn.a.com/1.jpg"
-        with patch.object(
-            products_api, "register_external_url", new=AsyncMock(return_value=fake_resource)
-        ):
+        with patch.object(products_api, "register_external_url", new=AsyncMock(return_value=fake_resource)):
             images, errors = asyncio.run(
                 products_api._register_image_urls(
                     AsyncMock(), {"id": "admin"}, ["https://cdn.a.com/1.jpg"], "IMG-9", "Dog Bowl"
